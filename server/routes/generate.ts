@@ -2,8 +2,14 @@
 import { Router } from 'express';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { randomUUID, createHash } from 'node:crypto';
 import type { AppSettings, CharacterCard, ChatMessage, Group, Persona, WIEntry } from '../../shared/types';
+import { ContextBudgetError, requestBudget, effectivePresetContext } from '../../shared/engine/contextBudget';
+import { indexContinuity } from '../../shared/engine/continuity';
+import { archiveRetrieval } from '../retrieval/service';
+import { retrievalQueries } from '../retrieval/core';
+import { resolveContextLimit } from '../providers/contextLimits';
+import { recordContextReceipt } from '../lib/contextReceipts';
 import { buildPrompt, type BuildInput } from '../../shared/engine/promptBuilder';
 import { bookToEntries } from '../../shared/codec/lorebook';
 import {
@@ -32,7 +38,7 @@ import { listProviderModels, type ModelKind } from '../providers/models';
 import { dirs, writeJsonAtomic, readJson, readBlob, writeBlob } from '../storage';
 import { parseModelJson } from '../lib/parseModelJson';
 import { loadSettings, loadPersonas, loadCharacter, loadPreset, loadLorebook } from './library';
-import { loadChatMeta, loadMessages, loadGroup, saveChatMeta, appendMessage, newMessage, saveMessages } from './chats';
+import { loadChatMeta, loadMessages, loadGroup, saveChatMeta, patchChatMeta, appendMessage, newMessage, saveMessages } from './chats';
 import { applyContinueText, applySwipeText, buildTimelineFromMessages } from '../../shared/engine/timeline';
 import { loadTimelineForChat, saveTimeline } from './timelineStore';
 import type { ContextPreset, InstructPreset, ReasoningPreset, SyspromptPreset } from '../../shared/types';
@@ -257,8 +263,23 @@ generate.post('/generate', async (req, res) => {
     : null;
   const formatting = await loadFormatting(settings);
 
+  const requestedOutput = isDraftTurn
+    ? DRAFT_LENGTH[draftLen].maxTokens
+    : narratorLen
+      ? DRAFT_LENGTH[narratorLen].maxTokens
+      : Math.max(16, Math.min(16384, Math.floor(preset.max_tokens || 800)));
+  const modelLimit = await resolveContextLimit(settings.textConnection);
+  const outputCap = Math.min(requestedOutput, modelLimit.maxOutputTokens ?? requestedOutput);
+  let continuityIndex = indexContinuity(history);
+  const buildFailure = (err: unknown) => res.status(err instanceof ContextBudgetError ? 422 : 500).json({
+    error: err instanceof Error ? err.message : 'Prompt build failed',
+    ...(err instanceof ContextBudgetError ? { code: err.code, requiredTokens: err.requiredTokens, availableTokens: err.availableTokens } : {}),
+  });
   const buildInputFor = (brainText?: string, skills?: { block?: string; selector?: string }): BuildInput => ({
     preset,
+    modelContext: modelLimit.contextTokens,
+    reservedOutput: outputCap,
+    continuityIndex,
     card: isNarrator ? narratorCard() : card,
     persona,
     history: generationType === 'continue' ? history : history,
@@ -309,17 +330,40 @@ generate.post('/generate', async (req, res) => {
   try {
     plan = buildPrompt(buildInputFor());
   } catch (err: any) {
-    return res.status(500).json({ error: `Prompt build failed: ${err.message}` });
+    return buildFailure(err);
   }
+
+  const visible = history.filter(m => !m.hiddenFromPrompt && m.text?.trim());
+  const humanCue = [...visible].reverse().find(m => m.controlledBy === 'human' || m.speaker.type === 'user')?.text ?? '';
+  let archive: Awaited<ReturnType<typeof archiveRetrieval.retrieve>>;
+  try {
+    archive = await archiveRetrieval.retrieve(chatId, continuityIndex,
+      retrievalQueries([typeof hint === 'string' ? hint : '', humanCue].filter(Boolean).join('\n'), visible.slice(-2).map(m => m.text).join('\n')));
+  } catch (error: any) {
+    if (error?.code === 'embedding_blocked') {
+      // Stop the failed embedding path, not unrelated writing. This fallback
+      // makes no embedding request and does not relax any provider's ZDR policy.
+      archive = { passages: continuityIndex.map(({ retrievalScore: _score, ...passage }) => passage),
+        status: { mode: 'keyword', embedding: 'unavailable', indexedChunks: 0, totalChunks: 0,
+          searchedShards: 0, totalShards: 0, candidates: 0, elapsedMs: 0, incomplete: true,
+          warning: 'Semantic memory is paused. This turn uses keyword continuity; retry embeddings in API Connections.' } };
+    } else {
+      throw error;
+    }
+  }
+  continuityIndex = archive.passages;
+  try { plan = buildPrompt(buildInputFor()); } catch (err) { return buildFailure(err); }
 
   // ---- Character Brain: what this speaker actually carries in their head ----
   // Only the speaking character recalls; the narrator has no memory of its own.
   let brainBlock: Awaited<ReturnType<typeof buildBrainContext>> = null;
+  let memoryPendingMessages: number | undefined;
   if (settings.brain?.enabled !== false && !isNarrator && generationType !== 'suggest_user') {
     try {
       // Scoped to this conversation: what this character remembers *here*.
       const brain = await loadBrainIfExists(chatId, card.id);
       if (brain) {
+        memoryPendingMessages = resolveCursor(brain, chatId, history).pending;
         const cast = [
           persona.name,
           ...(group ? memberCards.map((c) => c.name) : [card.name]),
@@ -329,9 +373,11 @@ generate.post('/generate', async (req, res) => {
           history,
           cast,
           conn: settings.textConnection,
-          reservedOutput: preset.max_tokens,
-          presetMaxContext: preset.max_context,
-          fixedPromptTokens: plan.fixedTokens,
+          reservedOutput: outputCap,
+          modelContext: modelLimit.contextTokens,
+          minHistoryTokens: plan.context.protectedHistoryTokens,
+          presetMaxContext: effectivePresetContext(preset, modelLimit.contextTokens),
+          fixedPromptTokens: plan.fixedTokens + (plan.context.sections.continuity ?? 0),
           director: meta.director,
         });
       }
@@ -347,14 +393,9 @@ generate.post('/generate', async (req, res) => {
     } catch (err: any) {
       // The memory-free plan already built cleanly, so fall back to it rather
       // than failing the turn over an enhancement.
+      if (err instanceof ContextBudgetError) return buildFailure(err);
       console.error('[brain] prompt rebuild with memory failed, sending without it:', err);
     }
-  }
-
-  // Retrieval changes memory (traces, suppression, fidelity drift — §7.4).
-  // Persist it off the critical path; a failed write costs one turn of bookkeeping.
-  if (brainBlock?.dirty.length) {
-    flushBrains(brainBlock.dirty).catch((e) => console.error('[brain] flush failed', e));
   }
 
   /**
@@ -382,10 +423,12 @@ generate.post('/generate', async (req, res) => {
       meta,
       history,
       characterName: card.name,
-      fixedPromptTokens: plan.fixedTokens,
-      brainTokens: estimateTokens(brainBlock?.text ?? ''),
-      reservedOutput: preset.max_tokens,
-      presetMaxContext: preset.max_context,
+      fixedPromptTokens: plan.fixedTokens + (plan.context.sections.continuity ?? 0),
+      brainTokens: plan.context.sections.brain ?? 0,
+      reservedOutput: outputCap,
+      modelContext: modelLimit.contextTokens,
+      minHistoryTokens: plan.context.protectedHistoryTokens,
+      presetMaxContext: effectivePresetContext(preset, modelLimit.contextTokens),
       allowSelector,
     });
   } catch (err) {
@@ -400,15 +443,34 @@ generate.post('/generate', async (req, res) => {
         selector: skillTurn.selector,
       }));
     } catch (err) {
+      if (err instanceof ContextBudgetError) return buildFailure(err);
       console.error('[skills] prompt rebuild with skills failed, sending without them:', err);
     }
   }
 
+  // Commit usage only for blocks that survived final allocation. A trimmed
+  // memory must not rehearse memories that the reply model never received.
+  if (brainBlock?.dirty.length && !plan.context.reducedSections.includes('brain') && plan.context.sections.brain) {
+    flushBrains(brainBlock.dirty).catch(e => console.error('[brain] flush failed', e));
+  }
+  if (skillTurn) {
+    const retainedSkills = new Set(plan.includedSkillNames);
+    skillTurn.used = skillTurn.used.filter(sk => retainedSkills.has(sk.name));
+    if (!plan.context.sections.skillSelector) skillTurn.selector = '';
+  }
+  if (settings.brain?.enabled !== false && !isNarrator && generationType !== 'suggest_user' && !brainBlock?.text) {
+    plan.context.warnings.push('No character memory was available for this request; source-backed continuity remains active.');
+  }
+  if (memoryPendingMessages) plan.context.warnings.push(`${memoryPendingMessages} message(s) are awaiting Character Mind consolidation. Continuity evidence is read directly from the current conversation.`);
+  plan.context.retrieval = archive.status;
+  if (archive.status.warning) plan.context.warnings.push(archive.status.warning);
+  if (['default', 'heuristic'].includes(modelLimit.resolvedSource ?? modelLimit.source)) plan.context.warnings.push('The model context limit is estimated because authoritative model metadata was unavailable.');
   res.setHeader('Content-Type', 'text/event-stream');
   res.setHeader('Cache-Control', 'no-cache');
   res.setHeader('Connection', 'keep-alive');
   const send = (event: string, data: unknown) => res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
-  send('itemization', { items: plan.itemization, totalTokens: plan.totalTokens });
+  send('itemization', { items: plan.itemization, totalTokens: plan.totalTokens, context: plan.context });
+  recordContextReceipt(chatId, card.id, settings.textConnection.provider, plan.context);
   if (skillTurn?.used.length) {
     const turn = skillTurn;
     send('skills', {
@@ -425,11 +487,6 @@ generate.post('/generate', async (req, res) => {
 
   // Honor the user's Max Tokens slider exactly (UI min 16). Soft length guidance is also
   // injected into the prompt via buildOutputLengthCap so the model finishes under the cap.
-  const outputCap = isDraftTurn
-    ? DRAFT_LENGTH[draftLen].maxTokens
-    : narratorLen
-      ? DRAFT_LENGTH[narratorLen].maxTokens
-      : Math.max(16, Math.min(16384, Math.floor(preset.max_tokens || 800)));
   const draftSeed = isDraftTurn && typeof hint === 'string' ? hint.trim() : '';
   const genParams = {
     /**
@@ -444,6 +501,7 @@ generate.post('/generate', async (req, res) => {
     top_k: preset.top_k,
     min_p: preset.min_p,
     max_tokens: outputCap,
+    inputBudget: plan.context.inputBudget,
     frequency_penalty: preset.frequency_penalty,
     presence_penalty: preset.presence_penalty,
     repetition_penalty: preset.repetition_penalty,
@@ -1256,17 +1314,35 @@ function cleanNarratorReply(text: string, castNames: string[]): string {
   return t.trim();
 }
 
+const summariesInFlight = new Set<string>();
+const transcriptSignature = (messages: ChatMessage[]) => createHash('sha256')
+  .update(JSON.stringify(messages.map(m => [m.id, m.revision ?? 0, m.hiddenFromPrompt ?? false, m.text]))).digest('hex');
+
 async function maybeSummarize(chatId: string): Promise<void> {
-  const meta = await loadChatMeta(chatId);
-  const history = await loadMessages(chatId);
-  if (history.length < 30 || history.length % 15 !== 0) return;
-  const settings = await loadSettings();
-  const conn = settings.utilityConnection ?? settings.textConnection;
-  const p = summarizerPrompt(history, meta.summary);
-  const summary = await generateOnce(conn, p.system, p.user, 500);
-  if (summary.trim()) {
-    meta.summary = summary.trim();
-    await saveChatMeta(meta);
+  if (summariesInFlight.has(chatId)) return;
+  summariesInFlight.add(chatId);
+  try {
+    const meta = await loadChatMeta(chatId);
+    const history = await loadMessages(chatId);
+    if (history.length < 30 || history.length % 15 !== 0) return;
+    const signature = transcriptSignature(history);
+    const settings = await loadSettings();
+    const conn = settings.utilityConnection ?? settings.textConnection;
+    const limit = await resolveContextLimit(conn);
+    // The summary is an optional navigation aid. If it cannot safely process
+    // this complete input, source-backed continuity still reads the archive.
+    const p = summarizerPrompt(history, meta.summary);
+    const boundary = requestBudget({ modelContext: limit.contextTokens, presetContext: limit.contextTokens,
+      reservedOutput: Math.min(500, limit.maxOutputTokens ?? 500) });
+    if (estimateTokens(p.system) + estimateTokens(p.user) + 8 > boundary.inputBudget) return;
+    const summary = await generateOnce(conn, p.system, p.user, { maxTokens: boundary.reservedOutput, inputBudget: boundary.inputBudget, timeoutMs: 60_000 });
+    if (!summary.trim()) return;
+    await patchChatMeta(chatId, async current => {
+      if (current.summary !== meta.summary || transcriptSignature(await loadMessages(chatId)) !== signature) return;
+      current.summary = summary.trim();
+    });
+  } finally {
+    summariesInFlight.delete(chatId);
   }
 }
 

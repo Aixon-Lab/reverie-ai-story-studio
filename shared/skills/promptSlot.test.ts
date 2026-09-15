@@ -96,7 +96,7 @@ describe('skills in the assembled prompt', () => {
   });
 
   it('gives up entirely rather than starving the transcript', () => {
-    const preset = { ...defaultPreset(), max_context: 2200, max_tokens: 400 };
+    const preset = { ...defaultPreset(), max_context: 2400, max_tokens: 400 };
     const plan = buildPrompt(baseInput({ preset, skillContext: skillBlock(6) }));
     const historyKept = plan.itemization.filter((i) => i.source.startsWith('chatHistory')).length;
     expect(historyKept).toBeGreaterThan(0);
@@ -116,7 +116,7 @@ describe('skills in the assembled prompt', () => {
   });
 
   it('never emits a skills header with no documents under it', () => {
-    const preset = { ...defaultPreset(), max_context: 1600, max_tokens: 400 };
+    const preset = { ...defaultPreset(), max_context: 2400, max_tokens: 400 };
     const plan = buildPrompt(baseInput({ preset, skillContext: skillBlock(8) }));
     const msg = plan.messages.find((m) => m.content.startsWith('ACTIVE SKILLS'));
     if (msg) expect(msg.content).toContain('### SKILL:');

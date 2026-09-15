@@ -13,7 +13,9 @@ import {
   setupVault,
   unlockVault,
   vaultState,
+  onVaultLock,
 } from './vault';
+import { readJson, writeJsonAtomic } from './storage';
 
 let dir: string;
 
@@ -23,7 +25,11 @@ beforeAll(() => {
   initVault(dir);
 });
 
-afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
+afterAll(() => {
+  const resolved = path.resolve(dir);
+  if (path.dirname(resolved) !== path.resolve(os.tmpdir()) || !path.basename(resolved).startsWith('rv-vault-')) throw new Error('Unexpected temporary test path');
+  fs.rmSync(resolved, { recursive: true, force: true });
+});
 
 const PW = 'correct horse battery staple';
 
@@ -101,4 +107,23 @@ describe('vault', () => {
       .map((l) => JSON.parse(l));
     expect(rows[0].content).toBe('a private confession');
   }, 30_000);
+
+  it('seals retrieval vectors and excerpts through the same storage boundary', async () => {
+    const target = path.join(dir, 'retrieval', 'synthetic', 'shard.json');
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    const shard = { rows: [{ text: 'SYNTHETIC_ARCHIVE_SENTINEL', vector: [0.25, 0.75] }] };
+    await writeJsonAtomic(target, shard);
+    const bytes = fs.readFileSync(target);
+    expect(isSealed(bytes)).toBe(true);
+    expect(bytes.toString()).not.toContain('SYNTHETIC_ARCHIVE_SENTINEL');
+    expect(await readJson(target, null)).toEqual(shard);
+  });
+
+  it('notifies cache listeners after locking even if one listener fails', () => {
+    let stateAtNotification: string | undefined;
+    const removeBroken = onVaultLock(() => { throw new Error('synthetic listener failure'); });
+    const removeGood = onVaultLock(() => { stateAtNotification = vaultState(); });
+    try { lock(); expect(stateAtNotification).toBe('locked'); }
+    finally { removeBroken(); removeGood(); }
+  });
 });

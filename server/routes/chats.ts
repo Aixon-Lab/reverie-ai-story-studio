@@ -15,6 +15,7 @@ import {
 } from '../../shared/engine/timeline';
 import { loadTimelineForChat, metaSnapshot, saveTimeline, timelineFile } from './timelineStore';
 import { deleteBrainsForChat } from '../brain/store';
+import { archiveRetrieval } from '../retrieval/service';
 
 export const chats = Router();
 
@@ -32,8 +33,32 @@ export async function loadMessages(id: string): Promise<ChatMessage[]> {
 }
 
 export async function saveChatMeta(meta: ChatMeta): Promise<void> {
-  meta.updatedAt = Date.now();
-  await writeJsonAtomic(metaFile(meta.id), meta);
+  await withMetaWrite(meta.id, async () => {
+    meta.updatedAt = Date.now();
+    await writeJsonAtomic(metaFile(meta.id), meta);
+  });
+}
+
+const metaWrites = new Map<string, Promise<void>>();
+async function withMetaWrite(id: string, write: () => Promise<void>): Promise<void> {
+  const key = sanitizeId(id);
+  const previous = metaWrites.get(key) ?? Promise.resolve();
+  const next = previous.then(write, write);
+  metaWrites.set(key, next);
+  try { await next; } finally { if (metaWrites.get(key) === next) metaWrites.delete(key); }
+}
+
+/** Background jobs patch the latest metadata instead of replacing it with an
+ * old snapshot taken before a network request. */
+export async function patchChatMeta(id: string, patch: (meta: ChatMeta) => Promise<void>): Promise<void> {
+  await withMetaWrite(id, async () => {
+    const meta = await loadChatMeta(id);
+    const before = JSON.stringify(meta);
+    await patch(meta);
+    if (JSON.stringify(meta) === before) return;
+    meta.updatedAt = Date.now();
+    await writeJsonAtomic(metaFile(id), meta);
+  });
 }
 
 export async function appendMessage(chatId: string, msg: ChatMessage): Promise<void> {
@@ -41,6 +66,9 @@ export async function appendMessage(chatId: string, msg: ChatMessage): Promise<v
 }
 
 export async function saveMessages(chatId: string, msgs: ChatMessage[]): Promise<void> {
+  // Rewrites include edits, hides, swipes, truncation and branch restores.
+  // Discard derived vectors before rewriting so deleted prose leaves no cache.
+  await archiveRetrieval.forget(chatId);
   await writeJsonl(msgsFile(chatId), msgs);
 }
 
@@ -272,6 +300,7 @@ chats.delete('/chats/:id', async (req, res) => {
         sanitizeId(c.id) === id;
       if (!belongs) continue;
       const cid = sanitizeId(c.id);
+      await archiveRetrieval.forget(cid);
       await fs.rm(metaFile(cid), { force: true });
       await fs.rm(msgsFile(cid), { force: true });
       await fs.rm(timelineFile(cid), { force: true });
@@ -282,6 +311,7 @@ chats.delete('/chats/:id', async (req, res) => {
     return res.json({ ok: true, deletedGroupId: meta.groupId });
   }
 
+  await archiveRetrieval.forget(id);
   await fs.rm(metaFile(id), { force: true });
   await fs.rm(msgsFile(id), { force: true });
   await fs.rm(timelineFile(id), { force: true });
@@ -488,6 +518,7 @@ chats.delete('/groups/:id', async (req, res) => {
     if (c.groupId == null || c.groupId === '') continue;
     if (sanitizeId(String(c.groupId)) !== groupId) continue;
     const cid = sanitizeId(c.id);
+    await archiveRetrieval.forget(cid);
     await fs.rm(metaFile(cid), { force: true });
     await fs.rm(msgsFile(cid), { force: true });
     await fs.rm(timelineFile(cid), { force: true });

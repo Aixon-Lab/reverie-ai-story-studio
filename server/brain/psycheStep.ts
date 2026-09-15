@@ -268,7 +268,7 @@ export function advancePsyche(input: PsycheStepInput): PsycheState {
     const wanted = event.gist.trim();
     const nodeId = report.encoded.find((id) => brain.nodes[id]?.gist === wanted);
     if (!nodeId) continue;
-    const present = event.actors.filter(
+    const present = (event.witnesses ?? []).filter(
       (a) => a.toLowerCase() !== brain.characterName.toLowerCase(),
     );
     if (!present.length) continue;

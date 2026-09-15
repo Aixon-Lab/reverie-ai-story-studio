@@ -22,7 +22,9 @@ export interface ContextLimit {
   contextTokens: number;
   /** Max output tokens the model will emit, when known. */
   maxOutputTokens?: number;
-  source: 'openrouter' | 'google' | 'table' | 'heuristic' | 'default' | 'cache';
+  source: 'openrouter' | 'google' | 'custom' | 'table' | 'heuristic' | 'default' | 'cache';
+  /** Preserve provenance when a cached value is an estimate. */
+  resolvedSource?: Exclude<ContextLimit['source'], 'cache'>;
   model: string;
   provider: string;
 }
@@ -167,17 +169,18 @@ export function guessContextForModel(model: string): { context: number; output?:
 export async function resolveContextLimit(conn: TextConnection): Promise<ContextLimit> {
   const provider = conn.provider;
   const model = conn.model ?? '';
-  const key = `${provider}:${model}`;
+  const key = JSON.stringify([provider, conn.baseUrl ?? '', model]);
 
   const cached = cache.get(key);
   if (cached && Date.now() - cached.at < cached.ttl) {
-    return { ...cached.value, source: 'cache' };
+    return { ...cached.value, source: 'cache', resolvedSource: cached.value.resolvedSource ?? cached.value.source as Exclude<ContextLimit['source'], 'cache'> };
   }
 
   let value: ContextLimit | null = null;
   try {
     if (provider === 'openrouter') value = await fromOpenRouter(model);
     else if (provider === 'google') value = await fromGoogle(model);
+    else if (provider === 'custom' && conn.baseUrl?.trim()) value = await fromCompatible(conn);
   } catch {
     // Live lookup is best-effort; the table below is always available.
   }
@@ -203,7 +206,7 @@ export async function resolveContextLimit(conn: TextConnection): Promise<Context
   }
 
   // Only a live answer is authoritative enough to hold for the full TTL.
-  const live = value.source === 'openrouter' || value.source === 'google';
+  const live = value.source === 'openrouter' || value.source === 'google' || value.source === 'custom';
   cache.set(key, { at: Date.now(), value, ttl: live ? CACHE_TTL_MS : FALLBACK_TTL_MS });
   return value;
 }
@@ -228,10 +231,10 @@ async function fromOpenRouter(model: string): Promise<ContextLimit | null> {
     ?? (json.data ?? []).find((m) => m.id.toLowerCase() === model.toLowerCase());
   if (!row) return null;
   const context = row.top_provider?.context_length ?? row.context_length;
-  if (!context || !Number.isFinite(context)) return null;
+  if (!context || !Number.isFinite(context) || context < 1) return null;
   return {
     contextTokens: Math.floor(context),
-    maxOutputTokens: row.top_provider?.max_completion_tokens,
+    maxOutputTokens: positiveLimit(row.top_provider?.max_completion_tokens),
     source: 'openrouter',
     model,
     provider: 'openrouter',
@@ -248,14 +251,32 @@ async function fromGoogle(model: string): Promise<ContextLimit | null> {
   );
   if (!res.ok) return null;
   const json = (await res.json()) as { inputTokenLimit?: number; outputTokenLimit?: number };
-  if (!json.inputTokenLimit) return null;
+  if (!positiveLimit(json.inputTokenLimit)) return null;
   return {
-    contextTokens: Math.floor(json.inputTokenLimit),
-    maxOutputTokens: json.outputTokenLimit,
+    contextTokens: positiveLimit(json.inputTokenLimit)!,
+    maxOutputTokens: positiveLimit(json.outputTokenLimit),
     source: 'google',
     model,
     provider: 'google',
   };
+}
+
+function positiveLimit(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 1 ? Math.floor(value) : undefined;
+}
+
+async function fromCompatible(conn: TextConnection): Promise<ContextLimit | null> {
+  const root = conn.baseUrl!.trim().replace(/\/+$/, '');
+  const apiKey = await getSecret('text.custom.apiKey');
+  const res = await zdrFetch(root.endsWith('/v1') ? `${root}/models` : `${root}/v1/models`, {
+    signal: timeoutSignal(LOOKUP_TIMEOUT_MS), headers: apiKey ? { Authorization: `Bearer ${apiKey}` } : {},
+  });
+  if (!res.ok) return null;
+  const json = await res.json() as { data?: Array<{ id: string; context_length?: number; max_model_len?: number; max_completion_tokens?: number }> };
+  const row = json.data?.find(m => m.id === conn.model);
+  const contextTokens = positiveLimit(row?.max_model_len) ?? positiveLimit(row?.context_length);
+  return contextTokens ? { contextTokens, maxOutputTokens: positiveLimit(row?.max_completion_tokens),
+    source: 'custom', provider: conn.provider, model: conn.model } : null;
 }
 
 /** Drop cached limits — used when the user changes keys or base URLs. */

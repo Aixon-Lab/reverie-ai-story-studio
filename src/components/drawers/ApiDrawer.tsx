@@ -8,6 +8,7 @@ import { shortModelName } from '../PinnedModelSwitch';
 import { useApp } from '../../store';
 import { DrawerHeader } from './DrawerHost';
 import { GlobeLoader } from '../GlobeLoader';
+import { EmbeddingSettings } from '../EmbeddingSettings';
 
 const TEXT_PROVIDERS = [
   { id: 'openrouter', label: 'OpenRouter', defaultModel: 'anthropic/claude-sonnet-4.5' },
@@ -227,6 +228,7 @@ export function ApiDrawer({ onClose }: { onClose: () => void }) {
           onChange={(cheapConnection) => void saveSettings({ cheapConnection })}
         />
 
+        <EmbeddingSettings />
         <p className="t-section" style={{ margin: '22px 0 10px' }}>Image</p>
         <label className="field-label">Provider</label>
         <select

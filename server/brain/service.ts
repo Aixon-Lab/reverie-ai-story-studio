@@ -1,3 +1,6 @@
+import { transcriptWindows } from '../../shared/brain/transcriptWindows';
+import { estimateTokens } from '../../shared/engine/tokens';
+import { requestBudget } from '../../shared/engine/contextBudget';
 /**
  * Brain orchestration: the only place that combines the pure engine with I/O
  * and model calls.
@@ -29,6 +32,8 @@ import {
 } from '../../shared/brain/volition';
 import { gateChunk } from '../../shared/brain/admission';
 import { holdEvents, holdRecentTurns } from '../../shared/brain/working';
+import { evidencedWitnesses } from '../../shared/brain/witnesses';
+import { currentSourceView } from '../../shared/brain/sourceView';
 import { learnAliasGroups, resolvePerson } from '../../shared/brain/entities';
 import { mergeGenerationEffects } from '../../shared/brain/persist';
 import { applyLearning, composeLearning, hasLearningCue, reconcileLearning } from '../../shared/brain/learning';
@@ -466,14 +471,6 @@ export async function runConsolidation(opts: ConsolidateOptions): Promise<Consol
     const gate = gateChunk(cheap);
     if (turns.some(t => hasLearningCue(t.text))) gate.action = 'escalate';
 
-    const p = brainEncoderPrompt({
-      character: cardContext(opts.card),
-      brain,
-      transcript,
-      candidates,
-      cast: opts.cast,
-      isGroup: opts.isGroup,
-    });
 
     /**
      * Two attempts, then heuristics.
@@ -516,36 +513,59 @@ export async function runConsolidation(opts: ConsolidateOptions): Promise<Consol
      * escalation is the same one that was already there.
      */
     const encoderConns = [opts.conn, opts.escalationConn ?? opts.conn];
-    for (let attempt = 0; attempt < 2 && !events.length && gate.action === 'escalate'; attempt++) {
-      try {
-        const raw = await runWithPurpose(
-          attempt === 0 ? 'brain.encoder' : 'brain.encoder (escalated)',
-          () => generateOnce(
-          encoderConns[attempt],
-          p.system,
-          attempt === 0 ? p.user : `${p.user}\n\n${ENCODER_RETRY_NOTE}`,
-          {
-            maxTokens: 3500,
-            temperature: attempt === 0 ? 0.35 : 0.2,
-            jsonMode: true,
-            timeoutMs: BRAIN_CALL_TIMEOUT_MS,
-          },
-        ));
-        lastRaw = String(raw ?? '');
-        const parsed = parseModelJson(raw, 'Brain encoder');
-        learned += applyLearning(brain, pluck(parsed, 'learning'), turns, now, () => randomUUID());
-        events = normalizeEvents(extractEvents(parsed), brain);
-        // Worth keeping even from an eventless response: the story may have moved
-        // on and the goals may have changed regardless.
-        goalUpdates = pluck(parsed, 'goalUpdates') ?? goalUpdates;
-        chapterTitle = String(pluck(parsed, 'chapterTitle') ?? chapterTitle ?? '').trim();
-        if (events.length) encoder = 'model';
-        else failure = `returned no usable events (attempt ${attempt + 1})`;
-        // A source-backed lesson can be useful even without an episodic event.
-        if (learned) { encoder = 'model'; break; }
-      } catch (err: any) {
-        failure = err?.message ?? 'unknown error';
+    const limits = await Promise.all(encoderConns.map(c => resolveContextLimit(c)));
+    const encoderOutput = Math.min(3500, ...limits.map(l => l.maxOutputTokens ?? 3500), Math.floor(Math.min(...limits.map(l => l.contextTokens)) / 4));
+    const encoderInput = Math.min(...limits.map(l => requestBudget({ presetContext: l.contextTokens, reservedOutput: encoderOutput }).inputBudget));
+    const blankPrompt = brainEncoderPrompt({ character: cardContext(opts.card), brain, transcript: '', candidates, cast: opts.cast, isGroup: opts.isGroup });
+    const encoderRoom = encoderInput - estimateTokens(blankPrompt.system) - estimateTokens(blankPrompt.user) - estimateTokens(ENCODER_RETRY_NOTE) - 64;
+    const windows = gate.action === 'escalate' ? transcriptWindows(turns, Math.min(8000, encoderRoom)) : [];
+    for (const windowTurns of windows) {
+      let windowEvents: AppraisedEvent[] = [];
+      const learnedBefore = learned;
+      const p = brainEncoderPrompt({ character: cardContext(opts.card), brain,
+        transcript: windowTurns.map(t => `[id=${t.id}] ${turnLine(t)}`).join('\n'), candidates, cast: opts.cast, isGroup: opts.isGroup });
+
+      for (let attempt = 0; attempt < 2 && !windowEvents.length; attempt++) {
+        try {
+          const raw = await runWithPurpose(
+            attempt === 0 ? 'brain.encoder' : 'brain.encoder (escalated)',
+            () => generateOnce(
+            encoderConns[attempt],
+            p.system,
+            attempt === 0 ? p.user : `${p.user}\n\n${ENCODER_RETRY_NOTE}`,
+            {
+            maxTokens: encoderOutput,
+            inputBudget: encoderInput,
+              temperature: attempt === 0 ? 0.35 : 0.2,
+              jsonMode: true,
+              timeoutMs: BRAIN_CALL_TIMEOUT_MS,
+            },
+          ));
+          lastRaw = String(raw ?? '');
+          const parsed = parseModelJson(raw, 'Brain encoder');
+          learned += applyLearning(brain, pluck(parsed, 'learning'), turns, now, () => randomUUID());
+          windowEvents = normalizeEvents(extractEvents(parsed), brain, windowTurns);
+          // Worth keeping even from an eventless response: the story may have moved
+          // on and the goals may have changed regardless.
+          goalUpdates = pluck(parsed, 'goalUpdates') ?? goalUpdates;
+          chapterTitle = String(pluck(parsed, 'chapterTitle') ?? chapterTitle ?? '').trim();
+          if (windowEvents.length) encoder = 'model';
+          else failure = `returned no usable events (attempt ${attempt + 1})`;
+          // A source-backed lesson can be useful even without an episodic event.
+          if (learned > learnedBefore) { encoder = 'model'; break; }
+        } catch (err: any) {
+          failure = err?.message ?? 'unknown error';
+        }
       }
+
+      if (!windowEvents.length) {
+        windowEvents = heuristicEncode(windowTurns, opts.card.name);
+        if (failure && learned === learnedBefore) await appendAudit(opts.chatId, opts.card.id, {
+          kind: 'error', chatId: opts.chatId,
+          summary: `Memory extraction used offline heuristics for ${windowTurns.length} fragment(s): ${failure}`,
+        });
+      }
+      events.push(...windowEvents);
     }
 
     /**
@@ -575,6 +595,12 @@ export async function runConsolidation(opts: ConsolidateOptions): Promise<Consol
       });
     }
 
+    for (const event of events) {
+      const ids = event.sourceMessageIds?.length ? event.sourceMessageIds : turns.map(t => t.id);
+      event.sourceMessageIds = [...new Set(ids.filter(id => turns.some(t => t.id === id)))];
+      event.sourceMessageRevisions = Object.fromEntries(event.sourceMessageIds.map(id =>
+        [id, opts.messages.find(m => m.id === id)?.revision ?? 0]));
+    }
     const chapterId = chapterTitle ? ensureChapter(brain, chapterTitle, opts.chatId, now) : currentChapterId(brain);
 
     const report = consolidate(brain, {
@@ -658,6 +684,8 @@ export interface BrainContextInput {
   presetMaxContext?: number;
   /** Tokens the rest of the prompt scaffolding already costs, if known. */
   fixedPromptTokens?: number;
+  modelContext?: number;
+  minHistoryTokens?: number;
   now?: number;
   /**
    * Live director state. When a nudge or scene goal is set and this mind
@@ -709,12 +737,12 @@ export async function buildBrainContext(input: BrainContextInput): Promise<Brain
    * character happened to remember something, which is backwards — who they are
    * right now matters to the next line more than what they once knew.
    */
-  const active = input.brains.filter((b) => b.brain.config.enabled
+  const active = input.brains.map(b => ({ ...b, brain: currentSourceView(b.brain, input.history) })).filter((b) => b.brain.config.enabled
     && (Object.keys(b.brain.nodes).length > 0 || b.brain.learnedSkills?.length || hasLivePsyche(b.brain)));
   if (!active.length) return null;
 
   const now = input.now ?? Date.now();
-  const limit = await resolveContextLimit(input.conn);
+  const limit = input.modelContext ? { contextTokens: input.modelContext } : await resolveContextLimit(input.conn);
 
   // Share is taken from the first participating brain (they are configured
   // together in settings); the ceiling is enforced regardless.
@@ -731,6 +759,7 @@ export async function buildBrainContext(input: BrainContextInput): Promise<Brain
     share,
     brainDemand: demand,
     fixedPromptTokens: input.fixedPromptTokens,
+    minHistoryTokens: input.minHistoryTokens,
   });
   if (plan.brainBudget <= 0) return null;
 
@@ -826,7 +855,7 @@ export async function buildBrainContext(input: BrainContextInput): Promise<Brain
       recentText,
       input.cast,
       now,
-      result.hits.slice(0, 12).map((h) => h.node.id),
+      result.hits.map((h) => h.node.id),
       /**
        * Everyone except this character. In a group that is the rest of the cast
        * as well as the human — being worn down by a room is the same mechanism
@@ -1207,7 +1236,7 @@ function pluck(parsed: unknown, key: string): unknown {
   return undefined;
 }
 
-function normalizeEvents(raw: unknown, brain: BrainState): AppraisedEvent[] {
+function normalizeEvents(raw: unknown, brain: BrainState, turns: TranscriptTurn[] = []): AppraisedEvent[] {
   if (!Array.isArray(raw)) return [];
   const out: AppraisedEvent[] = [];
   for (const item of raw.slice(0, 12)) {
@@ -1224,6 +1253,7 @@ function normalizeEvents(raw: unknown, brain: BrainState): AppraisedEvent[] {
       verbatim: str(e.verbatim, 400),
       detail: str(e.detail, 400),
       actors: toStrings(e.actors).slice(0, 8),
+      witnesses: evidencedWitnesses(e.witnessEvidence, turns),
       place: str(e.place, 80),
       tags: toStrings(e.tags).map((t) => t.toLowerCase()).slice(0, 12),
       appraisal: {

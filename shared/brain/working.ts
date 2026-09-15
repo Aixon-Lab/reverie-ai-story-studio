@@ -18,6 +18,7 @@
 import { similarity } from './activation';
 import { TIME_UNIT_MS } from './defaults';
 import type { AppraisedEvent, BrainState, WorkingSlot } from './types';
+import { continuityKind, sourceSpans } from '../engine/continuity';
 
 /** Cowan's 4±1 — the number of items a person can actually hold. */
 export const WORKING_CAPACITY = 4;
@@ -104,6 +105,10 @@ export function holdRecentTurns(
   makeId: () => string,
 ): void {
   const recent = turns.slice(-WORKING_CAPACITY);
+  // Rebuild transcript slots rather than allowing yesterday's high-salience
+  // recall or a near-duplicate to evict this turn's actual scene.
+  brain.working = ensureWorking(brain).filter(s => s.source !== 'transcript');
+  const fresh: WorkingSlot[] = [];
   for (const turn of recent) {
     const body = turn.text.replace(/\s+/g, ' ').trim();
     /**
@@ -111,15 +116,23 @@ export function holdRecentTurns(
      * Attributing it to "Narrator" put that name in the actor cue, which is how
      * recall started keying memories to the voice telling the story.
      */
-    const gist = (turn.isNarration ? body : `${turn.speaker}: ${body}`).slice(0, 220);
+    const spans = sourceSpans(body, 1000);
+    const salient = spans.filter(s => continuityKind(s.text) !== 'passage').at(-1)?.text;
+    // Continuity keeps complete source evidence separately; this tiny buffer is
+    // only a cue. Prefer a complete constraint to the beginning of a long turn.
+    const selected = salient ?? body;
+    const gist = (turn.isNarration ? selected : `${turn.speaker}: ${selected}`).slice(0, 600);
     if (gist.length < 12) continue;
-    holdInMind(brain, {
+    fresh.push({
+      id: makeId(), source: 'transcript',
       gist,
       actors: turn.isNarration ? [] : [turn.speaker],
       heldAt: now,
       salience: 0.2,
-    }, makeId);
+    });
   }
+  brain.working = [...fresh.reverse(), ...ensureWorking(brain)];
+  evictWorking(brain, now);
 }
 
 /**
@@ -133,6 +146,7 @@ export function evictWorking(brain: BrainState, now: number): WorkingSlot[] {
   const buf = ensureWorking(brain);
   const kept = buf.filter((s) => now - s.heldAt <= WORKING_TTL_MS && (now - s.heldAt) < TIME_UNIT_MS);
   kept.sort((a, b) => {
+    if (a.source !== b.source) return a.source === 'transcript' ? -1 : 1;
     if (b.salience !== a.salience) return b.salience - a.salience;
     return b.heldAt - a.heldAt;
   });

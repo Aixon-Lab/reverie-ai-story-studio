@@ -203,6 +203,7 @@ export interface MemoryNode {
   // --- provenance ---
   sourceChatId?: string;
   sourceMessageIds?: string[];
+  sourceMessageRevisions?: Record<string, number>;
   /** Which character's head this lives in (redundant with file, kept for exports). */
   characterId?: string;
 }
@@ -332,6 +333,7 @@ export interface WorkingSlot {
   salience: number;
   /** If this slot is a live view of an encoded node. */
   nodeId?: string;
+  source?: 'transcript';
 }
 
 /** Lifetime period / arc — the top of the partonomy (§1.2). */
@@ -679,6 +681,8 @@ export interface AppraisedEvent {
   verbatim?: string;
   detail?: string;
   actors: string[];
+  /** Explicitly evidenced witnesses; involvement alone is not access. */
+  witnesses?: string[];
   place?: string;
   tags: string[];
   appraisal: Appraisal;
@@ -689,6 +693,7 @@ export interface AppraisedEvent {
   /** Causal/associative links to existing nodes. */
   links?: { nodeId: string; kind: EdgeKind }[];
   sourceMessageIds?: string[];
+  sourceMessageRevisions?: Record<string, number>;
   /** Whether this is self-defining (§1.3). */
   identityRelevant?: boolean;
   /**

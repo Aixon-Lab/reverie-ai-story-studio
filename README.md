@@ -218,6 +218,58 @@ First run copies `server/defaults/` → empty `data/` folders. After that, the a
 
 ---
 
+## Long conversations and continuity
+
+Each reply automatically uses the selected model's context window. An optional
+manual mode caps it at the preset's **Max Context**. The actual reply allowance
+and a safety margin are reserved first. The latest
+three complete messages and the latest human message are protected. If that
+exchange and the fixed instructions cannot fit, generation stops with an
+explanation instead of silently dropping recent context.
+
+Character Mind and skills remain active. A separate continuity layer selects
+source-linked excerpts from the current visible conversation, including explicit
+knowledge limits, corrections, commitments, and relevant older passages. It reads
+the original conversation rather than repeatedly compressing a summary. Edits,
+swipes, hidden messages, and branches are reflected on the next request. Character
+beliefs remain distinct from established story facts and witnessed knowledge.
+
+Older evidence has hybrid keyword/vector retrieval. In **Connections > Memory
+embeddings** (also in the API drawer), choose an OpenRouter embedding model and
+use the saved OpenRouter key from your Text LLM connection. The searchable picker
+shows model names, price badges and input limits, with name/price/input sorting;
+quality rankings are not provided by the catalog and are not invented. Embeddings
+are disabled until selected. No local embedding/reranking model or separate
+vector database service is started or downloaded.
+
+Changing models automatically rebuilds all chat indexes in the background, one
+chat at a time. Old-model vectors are excluded immediately. Indexes use existing
+vault encryption; character memories and skills are preserved. Rebuilding and
+query embeddings incur the selected model's token charges. **Retry / resume**
+reuses completed shards; **Rebuild all** explicitly re-embeds them.
+
+Every embedding POST uses `zdrFetch`, forces `zdr: true` and
+`data_collection: "deny"`, pins a currently verified ZDR route and disables
+provider fallback. Unverified routes and API failures stop embeddings. Writing continues with local keyword continuity while embeddings are paused,
+and the request Inspector reports the reduced retrieval. Retry the embedding
+connection to restore semantic search. Normal rebuilding also retains keyword
+continuity. OpenRouter
+context compression remains explicitly disabled for generation.
+
+The chat **Inspector** shows the actual assembled request's estimated token budget,
+included and omitted message IDs, continuity coverage, and reduced optional blocks.
+The Mind page labels its theoretical memory ceiling separately from the last
+request. Token counts are estimates, and retrieval and model reasoning remain
+fallible; a larger archive does not mean unlimited simultaneous context.
+
+Implementation: `shared/engine/contextBudget.ts`, `shared/engine/continuity.ts`, and
+`shared/engine/promptBuilder.ts`. Regression coverage includes
+`shared/engine/contextContinuity.test.ts` and `server/contextGeneration.test.ts`.
+
+See [Memory research, architecture, and measured limits](MEMORY.md). The current
+full-transcript loader remains a scaling limit; 600-million-token conversations
+and perfect recall are not claimed as supported or validated.
+
 ## Privacy
 
 | How it got there | Where | GitHub? |

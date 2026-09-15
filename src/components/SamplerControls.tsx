@@ -1,3 +1,5 @@
+import { useEffect, useState } from 'react';
+import { api } from '../api';
 /** Sampler sliders bound to the active preset. Reused in the Tune popover, chat rail, and Presets page. */
 import type { Preset } from '@shared/types';
 import { useApp } from '../store';
@@ -23,6 +25,15 @@ const QUICK: SamplerKey[] = ['temperature', 'top_p', 'max_tokens'];
 
 export function SamplerControls({ compact = false }: { compact?: boolean }) {
   const preset = useApp((s) => s.activePreset());
+  const connection = useApp(s => s.settings?.textConnection);
+  const [modelContext, setModelContext] = useState<number | null>(null);
+  useEffect(() => {
+    let current = true;
+    setModelContext(null);
+    if (connection) api.brain.limits({ provider: connection.provider, model: connection.model })
+      .then(l => { if (current) setModelContext(l.contextTokens); }).catch(() => undefined);
+    return () => { current = false; };
+  }, [connection?.provider, connection?.model, connection?.baseUrl]);
   const patch = useApp((s) => s.patchActivePreset);
   const commit = useApp((s) => s.commitActivePreset);
   if (!preset) return <p className="t-caption">No preset loaded.</p>;
@@ -30,14 +41,22 @@ export function SamplerControls({ compact = false }: { compact?: boolean }) {
   const rows = compact ? SAMPLERS.filter((s) => QUICK.includes(s.key)) : SAMPLERS;
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: compact ? 12 : 16 }}>
+      {!compact && <label className="field-label">
+        <input type="checkbox" checked={preset.context_mode !== 'manual'} onChange={e => {
+          patch({ context_mode: e.target.checked ? 'auto' : 'manual' });
+          void commit();
+        }} /> Automatically use the selected model's context window
+      </label>}
       {rows.map((s) => {
-        const value = Number(preset[s.key as keyof Preset] ?? 0);
+        const automatic = s.key === 'max_context' && preset.context_mode !== 'manual';
+        const value = automatic ? modelContext ?? preset.max_context : Number(preset[s.key as keyof Preset] ?? 0);
         return (
           <div key={s.key}>
             <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
               <label className="field-label" style={{ marginBottom: 0 }} title={s.hint}>{s.label}</label>
               <span className="slider-value">
                 <input
+                  disabled={automatic}
                   value={value}
                   onChange={(e) => patch({ [s.key]: Number(e.target.value) } as Partial<Preset>)}
                   onBlur={() => commit()}
@@ -46,7 +65,8 @@ export function SamplerControls({ compact = false }: { compact?: boolean }) {
             </div>
             <div className="slider-row" style={{ gridTemplateColumns: '1fr' }}>
               <input
-                type="range" min={s.min} max={s.max} step={s.step} value={value}
+                disabled={automatic}
+                type="range" min={s.min} max={s.key === 'max_context' ? Math.max(value, modelContext ?? s.max) : s.max} step={s.step} value={value}
                 onChange={(e) => patch({ [s.key]: Number(e.target.value) } as Partial<Preset>)}
                 onMouseUp={() => commit()}
                 onTouchEnd={() => commit()}
@@ -57,6 +77,7 @@ export function SamplerControls({ compact = false }: { compact?: boolean }) {
       })}
       {!compact && (
         <>
+          {modelContext && <p className="t-caption">Model context: {modelContext.toLocaleString()} tokens. Automatic mode expands or shrinks with the model. Manual mode adds your Max Context cap. Both reserve room for the reply and a safety margin.</p>}
           <div>
             <label className="field-label">Stop strings (one per line)</label>
             <textarea

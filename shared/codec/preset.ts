@@ -84,6 +84,7 @@ export function parsePreset(raw: AnyObj, id: string, name: string): Preset {
     min_p: num(raw.min_p, 0),
     repetition_penalty: num(raw.repetition_penalty, 1),
     max_context: num(raw.openai_max_context, 32000),
+    context_mode: raw.reverie_context_mode === 'manual' ? 'manual' : 'auto',
     max_tokens: num(raw.openai_max_tokens, 800),
     stream: raw.stream_openai !== false,
     names_behavior: num(raw.names_behavior, 0),
@@ -123,6 +124,7 @@ export function exportPreset(preset: Preset): AnyObj {
   out.min_p = preset.min_p;
   out.repetition_penalty = preset.repetition_penalty;
   out.openai_max_context = preset.max_context;
+  out.reverie_context_mode = preset.context_mode ?? 'auto';
   out.openai_max_tokens = preset.max_tokens;
   out.stream_openai = preset.stream;
   out.names_behavior = preset.names_behavior;

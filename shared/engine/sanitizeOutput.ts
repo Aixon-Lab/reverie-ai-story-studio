@@ -178,6 +178,15 @@ export function sanitizeAiOutput(
   return text;
 }
 
+/** Stored conversation is evidence. Re-running aggressive display cleanup can
+ * erase prose starting with "Turn 3...". Only remove explicit reasoning and
+ * presentation tags here, never a whole story paragraph by its prefix. */
+export function sanitizeHistoricalMessage(raw: string): string {
+  return splitReasoningFromOutput(raw).visible
+    .replace(/<\/?(?:font|span|b|i|em|strong|u|small|big|center)\b[^>]*>/gi, '')
+    .replace(/<\/?(?:p|br)\b[^>]*>/gi, '\n');
+}
+
 // ---------- internals ----------
 
 function escapeRe(s: string): string {

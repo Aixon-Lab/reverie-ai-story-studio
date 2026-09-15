@@ -11,13 +11,15 @@ import type {
 import { buildMessageStylePrompt, buildMessageStyleTailReminder } from './messageStyle';
 import { substituteMacros, type MacroEnv } from './macros';
 import { scanWorldInfo, type WIScanResult } from './worldinfo';
-import { estimateTokens } from './tokens';
+import { estimateTokens, estimateMessagesTokens } from './tokens';
+import { ContextBudgetError, requestBudget, effectivePresetContext } from './contextBudget';
+import { CONTINUITY_RULES, indexContinuity, selectContinuity, type ContinuityPassage } from './continuity';
 import {
   narratorBeatInstruction, narratorFinalUserNudge,
   clampDraftLength, DRAFT_LENGTH, seedScriptContract, type DraftLength,
 } from './agents';
 import { DEFAULT_WRITING_CONTRACT } from '../codec/preset';
-import { isJunkFormatPrompt, sanitizeAiOutput } from './sanitizeOutput';
+import { isJunkFormatPrompt, sanitizeHistoricalMessage } from './sanitizeOutput';
 
 /** Message-style block for narrator turns — third person, no character voice. */
 export function buildNarratorStylePrompt(): string {
@@ -66,6 +68,10 @@ export interface BuildInput {
   variables?: Record<string, string>;
   globals?: Record<string, string>;
   model: string;
+  modelContext?: number;
+  reservedOutput?: number;
+  /** Reuse the current branch's index across probe/brain/skill builds. */
+  continuityIndex?: ContinuityPassage[];
   chatIdHash?: number;
   /** e.g. impersonation / continue */
   generationType?: 'normal' | 'continue' | 'impersonate' | 'suggest_user' | 'narrate'
@@ -104,7 +110,7 @@ export interface BuildInput {
   castNames?: string[];
 }
 
-const HISTORY_RESERVE_MIN = 512; // never let fixed prompts starve history entirely
+const RECENT_MESSAGES = 3;
 
 /**
  * Cut a block to a token ceiling on a line boundary.
@@ -181,6 +187,8 @@ export function buildOutputLengthCap(maxTokens: number): string {
 
 export function buildPrompt(input: BuildInput): PromptPlan {
   const { preset, card, persona, history, group } = input;
+  const budgetPlan = requestBudget({ modelContext: input.modelContext, presetContext: effectivePresetContext(preset, input.modelContext),
+    reservedOutput: input.reservedOutput ?? preset.max_tokens });
   const isGroup = !!group && group.memberCards.length > 0;
   const isNarratorTurn = input.generationType === 'narrate' || card.id === '__narrator__';
 
@@ -220,7 +228,7 @@ export function buildPrompt(input: BuildInput): PromptPlan {
 
   // ---- world info ----
   const visibleHistory = history.filter((m) => !m.hiddenFromPrompt);
-  const budgetTokens = Math.floor((preset.max_context * input.wiSettings.budgetPercent) / 100);
+  const budgetTokens = Math.floor((budgetPlan.inputBudget * input.wiSettings.budgetPercent) / 100);
   const wi: WIScanResult = scanWorldInfo({
     entries: input.wiEntries,
     messages: visibleHistory.map(renderMessageText),
@@ -250,7 +258,7 @@ export function buildPrompt(input: BuildInput): PromptPlan {
   };
 
   // ---- fixed (non-history) messages, in prompt_order ----
-  interface Slot { source: string; msg: BuiltMessage }
+  interface Slot { source: string; msg: BuiltMessage; messageId?: string }
   const pre: Slot[] = [];
   const post: Slot[] = [];
   let seenChatHistory = false;
@@ -399,7 +407,7 @@ export function buildPrompt(input: BuildInput): PromptPlan {
     pre.push({ source: 'director.sceneWeave', msg: { role: 'system', content: input.director.sceneWeave } });
   }
   if (input.summary) {
-    pre.push({ source: 'summary', msg: { role: 'system', content: `[Story so far]\n${input.summary}` } });
+    pre.push({ source: 'summary', msg: { role: 'system', content: `[Story so far — lossy, possibly stale; explicit newer corrections take precedence]\n${input.summary}` } });
   }
   // Character Brain: long-term memory, mood, beliefs and relationships. Sits
   // after the story summary (which is *what happened*) because this is *what
@@ -430,12 +438,13 @@ export function buildPrompt(input: BuildInput): PromptPlan {
     const isUser = m.speaker.type === 'user' || m.controlledBy === 'human';
     const useNamePrefix = isGroup || preset.names_behavior === 2;
     // Scrub past AI junk so models don't re-imitate font tags / status headers
-    const base = isUser ? m.text : sanitizeAiOutput(m.text);
+    const base = isUser ? m.text : sanitizeHistoricalMessage(m.text);
     const content = useNamePrefix
       ? (isUser ? renderMessageText({ ...m, text: base }) : renderMessageText({ ...m, text: base }))
       : base;
     return {
       source: `chatHistory[${i}]`,
+      messageId: m.id,
       msg: { role: isUser ? 'user' : 'assistant', content } as BuiltMessage,
     };
   });
@@ -461,6 +470,7 @@ export function buildPrompt(input: BuildInput): PromptPlan {
 
   // ---- trailing nudges ----
   const tail: Slot[] = [];
+  if (visibleHistory.length) tail.push({ source: 'continuityRules', msg: { role: 'system', content: CONTINUITY_RULES } });
   if (isNarratorTurn) {
     const recent = visibleHistory
       .slice(-6)
@@ -654,11 +664,11 @@ export function buildPrompt(input: BuildInput): PromptPlan {
      * number here would cap a Max draft at whatever character replies are set to.
      */
     const lengthCap = buildOutputLengthCap(
-      isDraftTurn
+      input.reservedOutput ?? (isDraftTurn
         ? DRAFT_LENGTH[clampDraftLength(input.draftLength)].maxTokens
         : narratorLength
           ? DRAFT_LENGTH[narratorLength].maxTokens
-          : preset.max_tokens,
+          : preset.max_tokens),
     );
     if (lengthCap) {
       tail.push({ source: 'outputLengthCap', msg: { role: 'system', content: lengthCap } });
@@ -720,109 +730,112 @@ export function buildPrompt(input: BuildInput): PromptPlan {
     ? ctxPreset.chat_start
     : chatStartPrompt;
 
-  // ---- token budgeting: fixed parts first, then history newest-first ----
-  const budget = preset.max_context - preset.max_tokens;
-  /**
-   * Memory is the one "fixed" block that may be cut.
-   *
-   * Everything else in `pre`/`post`/`tail` is the contract the model is working
-   * under — the system prompt, the card, the identity lock — and shortening any
-   * of it changes the rules mid-scene. The brain block is different: it is a
-   * *budgeted* block that was sized against the model's whole window, while this
-   * budget is the user's own (usually smaller) context slider. Left in `fixed`
-   * it could consume the entire budget and the history loop below would keep
-   * exactly zero messages, sending a full memory dump with no conversation
-   * attached — the model then has nothing to reply to.
-   */
-  const brainSlot = pre.find((s) => s.source === 'brain') ?? null;
-  /**
-   * Skills are trimmable for the same reason memory is, only more so.
-   *
-   * Memory is who this character is; a skill is craft reference they can do
-   * without. So it is budgeted last, cut first, and — unlike the contract
-   * blocks — allowed to disappear entirely rather than squeeze the transcript.
-   */
-  const skillSlot = pre.find((s) => s.source === 'skills') ?? null;
-  const preFixed = pre.filter((s) => s !== brainSlot && s !== skillSlot);
-  const fixed = [...preFixed, ...post, ...tail];
-  let used = fixed.reduce((s, x) => s + estimateTokens(x.msg.content) + 4, 0);
-  used += estimateTokens(sub(effectiveChatStart)) + 4;
-  /**
-   * What the scaffolding costs before memory, examples or transcript.
-   *
-   * Reported so the caller can size the brain block against the room that
-   * actually exists. Without it `planContext` is handed `fixedPromptTokens: 0`,
-   * its history guard is inert, and the brain asks for a third of the window on
-   * top of a system prompt that was never counted.
-   */
-  const fixedTokens = used;
-
-  let keptBrain: Slot | null = null;
-  if (brainSlot) {
-    const room = budget - used - HISTORY_RESERVE_MIN;
-    const cost = estimateTokens(brainSlot.msg.content) + 4;
-    if (cost <= room) {
-      keptBrain = brainSlot;
-      used += cost;
-    } else {
-      const trimmed = trimBlockToTokens(brainSlot.msg.content, room - 4);
-      if (trimmed) {
-        keptBrain = { source: 'brain', msg: { role: brainSlot.msg.role, content: trimmed } };
-        used += estimateTokens(trimmed) + 4;
-      }
-    }
+  // Budget the actual output allowance, model limit and safety margin once.
+  const budget = budgetPlan.inputBudget;
+  const cost = (s: Slot) => s.msg.content.trim() ? estimateTokens(s.msg.content) + 4 : 0;
+  const reducedSections: string[] = [];
+  const brainSlot = pre.find(s => s.source === 'brain');
+  const skillSlot = pre.find(s => s.source === 'skills');
+  const summarySlot = pre.find(s => s.source === 'summary');
+  const selectorSlot = tail.find(s => s.source === 'skillSelector');
+  const injectionSlots = historySlots.filter(s => !s.messageId);
+  const transcriptSlots = historySlots.filter(s => s.messageId && s.msg.content.trim());
+  const preFixed = pre.filter(s => s !== brainSlot && s !== skillSlot && s !== summarySlot);
+  const tailFixed = tail.filter(s => s !== selectorSlot);
+  const separator: Slot = { source: 'newChat', msg: { role: 'system', content: sub(effectiveChatStart) } };
+  const fixedTokens = [...preFixed, ...post, ...tailFixed, ...injectionSlots, separator].reduce((n, s) => n + cost(s), 0);
+  // Preserve at least the last three complete messages and the latest human
+  // message. A long run of AI turns must not silently discard the human's cue.
+  const lastHuman = [...visibleHistory].reverse().find(m =>
+    !m.hiddenFromPrompt && m.text?.trim() && (m.speaker.type === 'user' || m.controlledBy === 'human'));
+  const requiredIds = new Set(transcriptSlots.slice(-RECENT_MESSAGES).map(s => s.messageId!));
+  if (lastHuman) requiredIds.add(lastHuman.id);
+  const required = transcriptSlots.filter(s => requiredIds.has(s.messageId!));
+  const requiredTokens = required.reduce((n, s) => n + cost(s), 0);
+  if (fixedTokens + requiredTokens > budget) {
+    throw new ContextBudgetError(
+      `The fixed instructions and latest complete exchange need about ${fixedTokens + requiredTokens} input tokens, but only ${budget} are available. Increase Max Context within the model limit, reduce Max Tokens, or shorten the fixed instructions. Your latest messages have not been silently removed.`,
+      fixedTokens + requiredTokens, budget,
+    );
   }
-  let keptSkills: Slot | null = null;
-  if (skillSlot) {
-    const room = budget - used - HISTORY_RESERVE_MIN;
-    const cost = estimateTokens(skillSlot.msg.content) + 4;
-    if (cost <= room) {
-      keptSkills = skillSlot;
-      used += cost;
-    } else {
-      /**
-       * Cut whole sections, never sentences.
-       *
-       * A skill block is a stack of `### SKILL:` documents; half a technique
-       * reads as authoritative and is not, which is worse than the model
-       * improvising with no reference at all.
-       */
-      const trimmed = trimSkillBlockToTokens(skillSlot.msg.content, room - 4);
-      if (trimmed) {
-        keptSkills = { source: 'skills', msg: { role: skillSlot.msg.role, content: trimmed } };
-        used += estimateTokens(trimmed) + 4;
-      }
-    }
+  const keptIds = new Set(requiredIds);
+  let historyUsed = requiredTokens;
+  // An elastic half-window target; whole recent messages outrank expansion of
+  // memory/skills. The actual cost, not a 512-token placeholder, is reserved.
+  const historyTarget = Math.max(requiredTokens, Math.floor((budget - fixedTokens) * 0.5));
+  for (let i = transcriptSlots.length - 1; i >= 0; i--) {
+    const slot = transcriptSlots[i];
+    if (keptIds.has(slot.messageId!)) continue;
+    if (historyUsed + cost(slot) > historyTarget) break;
+    keptIds.add(slot.messageId!);
+    historyUsed += cost(slot);
   }
-
-  const preWithBrain = pre.flatMap((s) => {
+  const protectedHistoryTokens = historyUsed;
+  let used = fixedTokens + historyUsed;
+  const passages = input.continuityIndex ?? indexContinuity(history);
+  // Recency follows the visible transcript, not hidden/empty trailing records.
+  // Keep the original index because continuity passages use archive positions.
+  const recentMessageIds = new Set(transcriptSlots.slice(-8).map(s => s.messageId!));
+  const continuity = selectContinuity({
+    passages,
+    query: [input.userHint ?? '', ...visibleHistory.slice(-4).map(m => m.text)].join('\n'),
+    recentStart: Math.max(0, history.findIndex(m => recentMessageIds.has(m.id))),
+    includedMessageIds: keptIds,
+    budget: Math.max(0, Math.min(Math.floor(budget * 0.12), budget - used)),
+  });
+  used += continuity.tokens;
+  // Optional blocks are always measured after rendering. Keep complete skills
+  // and memory lines; no partial instructions or half a remembered fact.
+  function admit(slot: Slot | undefined, cap: number, trim?: (text: string, tokens: number) => string): Slot | null {
+    if (!slot) return null;
+    const room = Math.max(0, Math.min(budget - used, cap));
+    let kept: Slot | null = slot;
+    if (cost(slot) > room) {
+      reducedSections.push(slot.source);
+      const text = trim?.(slot.msg.content, Math.max(0, room - 4)) ?? '';
+      kept = text.trim() ? { ...slot, msg: { ...slot.msg, content: text } } : null;
+    }
+    if (kept && cost(kept) <= room) { used += cost(kept); return kept; }
+    return null;
+  }
+  const keptBrain = admit(brainSlot, Math.floor(budget / 3), trimBlockToTokens);
+  const keptSkills = admit(skillSlot, Math.floor(budget * 0.35), trimSkillBlockToTokens);
+  // Summaries are navigation aids, not indispensable authority. Drop a summary
+  // that does not fit rather than silently truncating its negation or condition.
+  const keptSummary = admit(summarySlot, Math.floor(budget * 0.05));
+  const keptSelector = admit(selectorSlot, Math.floor(budget * 0.04));
+  const preWithBrain = pre.flatMap(s => {
     if (s === brainSlot) return keptBrain ? [keptBrain] : [];
     if (s === skillSlot) return keptSkills ? [keptSkills] : [];
+    if (s === summarySlot) return keptSummary ? [keptSummary] : [];
     return [s];
   });
-
+  // Give every unused token back to conversation before considering examples.
+  for (let i = transcriptSlots.length - 1; i >= 0; i--) {
+    const slot = transcriptSlots[i];
+    if (keptIds.has(slot.messageId!)) continue;
+    if (used + cost(slot) > budget) break;
+    keptIds.add(slot.messageId!);
+    used += cost(slot);
+  }
   const keptExamples: Slot[] = [];
   for (const ex of exampleMsgs) {
-    const t = estimateTokens(ex.msg.content) + 4;
-    if (used + t + HISTORY_RESERVE_MIN <= budget) { keptExamples.push(ex); used += t; }
+    if (used + cost(ex) <= budget) { keptExamples.push(ex); used += cost(ex); }
+    else if (!reducedSections.includes('dialogueExamples')) reducedSections.push('dialogueExamples');
   }
-
-  const keptHistory: Slot[] = [];
-  for (let i = historySlots.length - 1; i >= 0; i--) {
-    const t = estimateTokens(historySlots[i].msg.content) + 4;
-    if (used + t > budget) break;
-    keptHistory.unshift(historySlots[i]);
-    used += t;
-  }
-
+  // Depth injections are charged as fixed, so a large injection cannot become
+  // a barrier that accidentally removes newer conversation.
+  const keptHistory = historySlots.filter(s => !s.messageId || keptIds.has(s.messageId));
+  const finalTail = tail.flatMap(s => s === selectorSlot ? (keptSelector ? [keptSelector] : []) : [s]);
   // ---- final assembly ----
   const slots: Slot[] = [
     ...preWithBrain,
     ...keptExamples,
-    { source: 'newChat', msg: { role: 'system', content: sub(effectiveChatStart) } },
+    separator,
     ...keptHistory,
     ...post,
-    ...tail,
+    ...(continuity.text ? [{ source: 'continuity', msg: { role: 'system' as const, content: continuity.text } }] : []),
+    ...finalTail,
   ];
 
   let messages = slots.map((s) => s.msg).filter((m) => m.content.trim().length > 0);
@@ -833,6 +846,7 @@ export function buildPrompt(input: BuildInput): PromptPlan {
   const itemization: PromptItem[] = slots.map((s) => ({
     source: s.source,
     role: s.msg.role,
+    messageId: s.messageId,
     tokens: estimateTokens(s.msg.content),
     preview: s.msg.content.length > 160 ? s.msg.content.slice(0, 157) + '…' : s.msg.content,
   }));
@@ -875,8 +889,27 @@ export function buildPrompt(input: BuildInput): PromptPlan {
     if (s?.trim()) stops.push(s);
   }
 
+  const totalTokens = estimateMessagesTokens(messages);
+  if (totalTokens > budget) throw new ContextBudgetError('The assembled prompt exceeds its input budget.', totalTokens, budget);
   return {
-    messages, itemization, totalTokens: used, fixedTokens, stops: [...new Set(stops)].slice(0, 8),
+    messages, itemization, totalTokens: totalTokens, fixedTokens,
+    includedSkillNames: [...(keptSkills?.msg.content ?? '').matchAll(/^### SKILL: (.+)\r?$/gm)].map(m => m[1].trim()),
+    context: {
+      ...budgetPlan, model: input.model, totalTokens, protectedHistoryTokens,
+      includedMessageIds: transcriptSlots.filter(s => keptIds.has(s.messageId!)).map(s => s.messageId!),
+      omittedMessages: history.filter(m => m.hiddenFromPrompt || !m.text?.trim() || !keptIds.has(m.id)).map(m => ({
+        id: m.id, reason: m.hiddenFromPrompt ? 'hidden' as const : !m.text?.trim() ? 'empty' as const : 'budget' as const,
+      })),
+      sections: slots.reduce<Record<string, number>>((out, slot) => {
+        const key = slot.messageId ? 'history' : slot.source;
+        out[key] = (out[key] ?? 0) + cost(slot);
+        return out;
+      }, {}),
+      reducedSections,
+      continuity: { indexedMessages: continuity.indexedMessages, selectedPassages: continuity.selectedPassages, sourceMessageIds: continuity.sourceMessageIds },
+      warnings: [...(transcriptSlots.some(s => !keptIds.has(s.messageId!)) ? ['Older conversation was omitted from the raw transcript; selected source excerpts may still be included.'] : []),
+        ...(reducedSections.length ? ['Some optional prompt blocks were reduced to protect recent conversation.'] : [])],
+    }, stops: [...new Set(stops)].slice(0, 8),
   };
 }
 

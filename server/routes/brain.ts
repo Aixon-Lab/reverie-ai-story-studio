@@ -27,7 +27,8 @@ import {
   clampCadence, commonConfig, resolveBrainConfig, sanitizeConfigPatch, type BrainConfigFields,
 } from '../../shared/brain/config';
 import { resolveContextLimit } from '../providers/contextLimits';
-import { loadCharacter, loadSettings } from './library';
+import { loadCharacter, loadSettings, loadPreset } from './library';
+import { lastContextReceipt } from '../lib/contextReceipts';
 import { loadChatMeta, loadGroup, loadMessages, saveChatMeta } from './chats';
 import {
   appendAudit, brainBusy, deleteBrain, listBrainRefs, loadBrain, loadBrainIfExists, readAudit, saveBrain,
@@ -876,7 +877,8 @@ brainRoutes.get('/model-limits', async (req, res) => {
   const share = req.query.share !== undefined
     ? Math.max(0, Math.min(MAX_BRAIN_SHARE, Number(req.query.share)))
     : MAX_BRAIN_SHARE;
-  const reservedOutput = Number(req.query.reservedOutput) || 1024;
+  const preset = await loadPreset(settings.activePresetId);
+  const reservedOutput = Math.min(Number(req.query.reservedOutput) || preset.max_tokens, limit.maxOutputTokens ?? Infinity);
   const chatId = req.query.chatId ? String(req.query.chatId) : '';
   const characterId = req.query.characterId ? String(req.query.characterId) : '';
   const brainDemand = chatId && characterId
@@ -886,6 +888,8 @@ brainRoutes.get('/model-limits', async (req, res) => {
   res.json({
     ...limit,
     maxShare: MAX_BRAIN_SHARE,
-    plan: planContext({ modelContext: limit.contextTokens, reservedOutput, share, brainDemand }),
+    lastRequest: lastContextReceipt(chatId, characterId, provider, model),
+    planKind: 'ceiling-estimate',
+    plan: planContext({ modelContext: Math.min(limit.contextTokens, preset.context_mode === 'manual' ? preset.max_context : limit.contextTokens), reservedOutput, share, brainDemand }),
   });
 });

@@ -907,6 +907,7 @@ function BudgetPanel({
   const maxShare = limits?.maxShare ?? 1 / 3;
   const share = graph.config.shareOfContext;
   const plan = limits?.plan;
+  const lastRequest = limits?.lastRequest;
 
   return (
     <section className="mind-block mind-budget">
@@ -918,16 +919,16 @@ function BudgetPanel({
             <span className="mind-src"> ({limits.source})</span>
           </p>
           {plan && (
-            <div className="mind-budget-bar" title="How the model's usable context is divided">
+            <div className="mind-budget-bar" title="Memory ceiling estimate before fixed instructions, skills, and recent conversation are priced">
               <i className="seg seg-brain" style={{ width: `${(plan.brainBudget / plan.usable) * 100}%` }} />
               <i className="seg seg-history" style={{ width: `${(plan.historyBudget / plan.usable) * 100}%` }} />
             </div>
           )}
           {plan && (
             <p className="t-caption">
-              Memory {plan.brainBudget.toLocaleString()} · conversation {plan.historyBudget.toLocaleString()} ·
+              Estimated memory {plan.brainBudget.toLocaleString()} | unallocated {plan.historyBudget.toLocaleString()} |
               ceiling {plan.brainCap.toLocaleString()}
-              {plan.saturated ? ' — memory is full and now forgets to stay inside it' : ''}
+              {plan.saturated ? ' - prompt allowance reached; source history remains available for continuity' : ''}
             </p>
           )}
         </>
@@ -935,6 +936,8 @@ function BudgetPanel({
         <p className="t-caption">Model window unknown — using a conservative default.</p>
       )}
 
+      <p className="t-caption">These are ceilings, not the last prompt allocation. Recent complete messages and scene evidence are protected before optional memory and skills.</p>
+      {lastRequest && <p className="t-caption">Last assembled request ({new Date(lastRequest.at).toLocaleTimeString()}): {lastRequest.context.includedMessageIds.length} complete messages | memory {(lastRequest.context.sections.brain ?? 0).toLocaleString()} | skills {(lastRequest.context.sections.skills ?? 0).toLocaleString()} | input {lastRequest.context.totalTokens.toLocaleString()} / {lastRequest.context.inputBudget.toLocaleString()} estimated tokens. See the chat Inspector for omissions.</p>}
       <label className="mind-slider">
         <span>Share of context <b>{(share * 100).toFixed(0)}%</b> <em>max {(maxShare * 100).toFixed(0)}%</em></span>
         <input

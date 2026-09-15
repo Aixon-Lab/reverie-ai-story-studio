@@ -2,7 +2,7 @@
 import { create } from 'zustand';
 import type {
   AppSettings, CharacterCard, ChatMeta, ContextPreset, DrawerId, Group, InstructPreset,
-  Lorebook, Persona, Preset, PromptItem, ReasoningPreset, SyspromptPreset,
+  Lorebook, Persona, Preset, PromptItem, ContextReceipt, ReasoningPreset, SyspromptPreset,
 } from '@shared/types';
 import { api } from './api';
 import { personaIdForCharacter } from '@shared/engine/identity';
@@ -39,7 +39,7 @@ interface AppState {
   groups: Group[];
   chats: ChatMeta[];
   secretKeys: string[];
-  inspector: Record<string, { items: PromptItem[]; totalTokens: number; at: number }>;
+  inspector: Record<string, { items: PromptItem[]; totalTokens: number; at: number; context?: ContextReceipt }>;
   openDrawer: DrawerId;
   /** Multiple floating portraits (same z-level, no stacking). */
   portraitFloats: PortraitFloatItem[];
@@ -60,7 +60,7 @@ interface AppState {
   activatePersona: (id: string) => Promise<void>;
   /** Become a library character: reuse/mint their persona, then activate it. */
   becomeCharacter: (card: CharacterCard) => Promise<Persona>;
-  setInspector: (chatId: string, items: PromptItem[], totalTokens: number) => void;
+  setInspector: (chatId: string, items: PromptItem[], totalTokens: number, context?: ContextReceipt) => void;
   setDrawer: (id: DrawerId) => void;
   toggleDrawer: (id: NonNullable<DrawerId>) => void;
   openPortrait: (p: { src?: string; name: string }) => void;
@@ -183,8 +183,8 @@ export const useApp = create<AppState>((set, get) => ({
     await get().activatePersona(next.id);
     return next;
   },
-  setInspector: (chatId, items, totalTokens) =>
-    set((s) => ({ inspector: { ...s.inspector, [chatId]: { items, totalTokens, at: Date.now() } } })),
+  setInspector: (chatId, items, totalTokens, context) =>
+    set((s) => ({ inspector: { ...s.inspector, [chatId]: { items, totalTokens, context, at: Date.now() } } })),
 
   setDrawer: (openDrawer) => set({ openDrawer }),
   toggleDrawer: (id) => set((s) => ({ openDrawer: s.openDrawer === id ? null : id })),

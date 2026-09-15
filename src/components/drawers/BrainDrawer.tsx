@@ -212,7 +212,7 @@ export function BrainDrawer({ onClose }: { onClose: () => void }) {
           <p className="t-caption">
             {limits.model} · {limits.contextTokens.toLocaleString()} token window
             {limits.plan && (
-              <> · memory up to {limits.plan.brainCap.toLocaleString()} tokens</>
+              <> | estimated memory ceiling {limits.plan.brainCap.toLocaleString()} tokens before prompt costs</>
             )}
           </p>
         )}

@@ -20,6 +20,9 @@ import { ensureForcedMessageStyle, defaultMessageStyle } from '../../shared/engi
 import { DEFAULT_SKILLS_SETTINGS } from '../../shared/skills/types';
 import { dirs, DATA_DIR, listJsonFiles, readJson, readBlob, writeBlob, sanitizeId, writeJsonAtomic, getSecret, setSecret, listSecretKeys } from '../storage';
 
+import { configureEmbeddings, embeddingProgress } from '../retrieval/configuration';
+import { embeddingCatalog, requireEmbeddingModel } from '../providers/embeddingModels';
+
 export const library = Router();
 
 const SETTINGS_FILE = path.join(DATA_DIR, 'settings.json');
@@ -28,6 +31,7 @@ const PERSONAS_FILE = path.join(DATA_DIR, 'personas.json');
 export const DEFAULT_SETTINGS: AppSettings = {
   textConnection: { provider: 'openrouter', model: 'anthropic/claude-sonnet-4.5' },
   pinnedModels: [],
+  embedding: { provider: 'disabled', model: '', revision: 0 },
   utilityConnection: null,
   // Local-first, strict by default: image understanding happens in-process on
   // this machine, and a local failure stops the scan rather than uploading the
@@ -76,6 +80,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
 
 export async function loadSettings(): Promise<AppSettings> {
   const s = await readJson<Partial<AppSettings>>(SETTINGS_FILE, {});
+  configureEmbeddings(s.embedding);
   return {
     ...DEFAULT_SETTINGS,
     ...s,
@@ -612,45 +617,90 @@ library.put('/personas', async (req, res) => {
 
 library.get('/settings', async (_req, res) => res.json(await loadSettings()));
 
-library.put('/settings', async (req, res) => {
-  const prev = await loadSettings();
-  const body = req.body as Partial<AppSettings>;
-  const merged: AppSettings = {
-    ...prev,
-    ...body,
-    // Deep-merge nested patches so partial appearance updates keep other keys
-    appearance: {
-      ...prev.appearance,
-      ...(body.appearance ?? {}),
-    },
-    wiSettings: {
-      ...prev.wiSettings,
-      ...(body.wiSettings ?? {}),
-    },
-    reasoningSettings: {
-      ...prev.reasoningSettings,
-      ...(body.reasoningSettings ?? {}),
-    },
-    /**
-     * Nested blocks must merge, not replace.
-     *
-     * A caller that patches one switch — `{ skills: { enabled: false } }` —
-     * would otherwise overwrite the whole object, and since `loadSettings`
-     * backfills what is missing, every other choice in it would silently snap
-     * back to its default on the next read.
-     */
-    brain: { ...DEFAULT_SETTINGS.brain!, ...prev.brain, ...(body.brain ?? {}) },
-    skills: { ...DEFAULT_SETTINGS.skills!, ...prev.skills, ...(body.skills ?? {}) },
-    // Capped on write as well as on read: the switcher is a three-slot control
-    // and a client bug must not be able to make it something else.
-    pinnedModels: (body.pinnedModels ?? prev.pinnedModels ?? []).slice(0, MAX_PINNED_MODELS),
-  };
-  // Normalize message style after any patch (preserves custom open/close/pattern)
-  merged.messageStyle = ensureForcedMessageStyle(
-    body.messageStyle ? { ...prev.messageStyle, ...body.messageStyle } : merged.messageStyle,
-  );
-  await writeJsonAtomic(SETTINGS_FILE, merged);
-  res.json(merged);
+let settingsWrites: Promise<unknown> = Promise.resolve();
+library.put('/settings', async (req, res, next) => {
+  const write = settingsWrites.catch(() => undefined).then(async () => {
+    const prev = await loadSettings();
+    const body = req.body as Partial<AppSettings>;
+    if (body.embedding !== undefined) {
+      const e = body.embedding;
+      if (!e || !['disabled', 'openrouter'].includes(e.provider) || typeof e.model !== 'string'
+        || e.model.length > 256 || (e.provider === 'openrouter' && !e.model.trim()))
+        return res.status(400).json({ error: 'Choose an embedding model or disable semantic search.' });
+      if (e.provider === 'openrouter') {
+        try { await requireEmbeddingModel(e.model); }
+        catch { return res.status(400).json({ error: 'Cannot verify a ZDR embedding endpoint. Settings were not changed.' }); }
+      }
+      const changed = e.provider !== prev.embedding?.provider || e.model !== prev.embedding?.model;
+      body.embedding = { provider: e.provider, model: e.model,
+        revision: changed ? Math.max(Date.now(), (prev.embedding?.revision ?? 0) + 1) : prev.embedding?.revision ?? 0 };
+    }
+    const merged: AppSettings = {
+      ...prev,
+      ...body,
+      // Deep-merge nested patches so partial appearance updates keep other keys
+      appearance: {
+        ...prev.appearance,
+        ...(body.appearance ?? {}),
+      },
+      wiSettings: {
+        ...prev.wiSettings,
+        ...(body.wiSettings ?? {}),
+      },
+      reasoningSettings: {
+        ...prev.reasoningSettings,
+        ...(body.reasoningSettings ?? {}),
+      },
+      /**
+       * Nested blocks must merge, not replace.
+       *
+       * A caller that patches one switch — `{ skills: { enabled: false } }` —
+       * would otherwise overwrite the whole object, and since `loadSettings`
+       * backfills what is missing, every other choice in it would silently snap
+       * back to its default on the next read.
+       */
+      brain: { ...DEFAULT_SETTINGS.brain!, ...prev.brain, ...(body.brain ?? {}) },
+      skills: { ...DEFAULT_SETTINGS.skills!, ...prev.skills, ...(body.skills ?? {}) },
+      // Capped on write as well as on read: the switcher is a three-slot control
+      // and a client bug must not be able to make it something else.
+      pinnedModels: (body.pinnedModels ?? prev.pinnedModels ?? []).slice(0, MAX_PINNED_MODELS),
+    };
+    // Normalize message style after any patch (preserves custom open/close/pattern)
+    merged.messageStyle = ensureForcedMessageStyle(
+      body.messageStyle ? { ...prev.messageStyle, ...body.messageStyle } : merged.messageStyle,
+    );
+    await writeJsonAtomic(SETTINGS_FILE, merged);
+    configureEmbeddings(merged.embedding);
+    res.json(merged);
+  });
+  settingsWrites = write;
+  await write.catch(next);
+});
+
+library.get('/embedding-models', async (_req, res) => {
+  try { res.json(await embeddingCatalog(true)); }
+  catch { res.status(503).json({ error: 'Embedding catalog or ZDR policy could not be verified. No embedding text was sent.' }); }
+});
+library.get('/embedding-status', async (_req, res) => {
+  await loadSettings();
+  res.json(embeddingProgress());
+});
+library.post('/embedding-retry', async (_req, res) => {
+  const settings = await loadSettings();
+  configureEmbeddings(settings.embedding, true);
+  res.json(embeddingProgress());
+});
+library.post('/embedding-rebuild', async (_req, res, next) => {
+  const write = settingsWrites.catch(() => undefined).then(async () => {
+    const settings = await loadSettings();
+    if (settings.embedding?.provider !== 'openrouter') return res.status(400).json({ error: 'Select an embedding model first.' });
+    settings.embedding = { ...settings.embedding, revision: Math.max(Date.now(), (settings.embedding.revision ?? 0) + 1) };
+    await writeJsonAtomic(SETTINGS_FILE, settings);
+    configureEmbeddings(settings.embedding);
+    res.json(settings);
+  });
+  settingsWrites = write;
+  await write.catch(next);
 });
 
 library.get('/secrets', async (_req, res) => res.json({ keys: await listSecretKeys() }));

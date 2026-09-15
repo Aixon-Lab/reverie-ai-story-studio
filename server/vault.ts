@@ -143,11 +143,21 @@ export function enforceAutoLock(): boolean {
   return true;
 }
 
+const lockListeners = new Set<() => void>();
+/** Derived indexes must discard decrypted caches and stop inference on lock. */
+export function onVaultLock(listener: () => void): () => void {
+  lockListeners.add(listener);
+  return () => { lockListeners.delete(listener); };
+}
+
 export function lock(): void {
   if (dek) dek.fill(0);
   for (const k of subkeys.values()) k.fill(0);
   subkeys.clear();
   dek = null;
+  for (const listener of lockListeners) {
+    try { listener(); } catch { /* Lock must always finish. */ }
+  }
 }
 
 // ---- key handling ----

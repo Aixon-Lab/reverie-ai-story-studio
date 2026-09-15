@@ -130,6 +130,7 @@ export function encodeEvent(
     status: 'active',
     sourceChatId: ctx.chatId,
     sourceMessageIds: event.sourceMessageIds,
+    sourceMessageRevisions: event.sourceMessageRevisions,
     characterId: brain.characterId,
   };
 

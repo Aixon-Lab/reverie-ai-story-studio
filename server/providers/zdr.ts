@@ -105,7 +105,10 @@ export function enforceZdrBody(bodyText: string): string {
    * their own retention. Nothing in this app sets them; the guard is here so
    * that stays true.
    */
-  if (obj.plugins !== undefined && obj.plugins !== null) {
+  const onlyDisablesCompression = Array.isArray(obj.plugins) && obj.plugins.length === 1
+    && obj.plugins[0]?.id === 'context-compression' && obj.plugins[0]?.enabled === false
+    && Object.keys(obj.plugins[0]).every(k => k === 'id' || k === 'enabled');
+  if (obj.plugins !== undefined && obj.plugins !== null && !onlyDisablesCompression) {
     throw new ZdrViolationError(
       'Refusing to send an OpenRouter request that enables plugins: OpenRouter\'s zero-data-'
       + 'retention guarantee does not cover plugins or tools, so this data would be outside it.',
@@ -133,6 +136,10 @@ export function enforceZdrBody(bodyText: string): string {
 
   return JSON.stringify({
     ...obj,
+    // Current OpenRouter API: explicitly turn OFF middle-out compression.
+    // Disabling a plugin does not enable any third-party processing. Keep the
+    // exact assembled prompt or fail; never silently remove its middle.
+    ...(Array.isArray(obj.messages) ? { plugins: [{ id: 'context-compression', enabled: false }] } : {}),
     // Spread ours last: the guarantee is not overridable by a call site.
     provider: { ...(existing as object | undefined), ...ZDR_PROVIDER_PREFS },
   });

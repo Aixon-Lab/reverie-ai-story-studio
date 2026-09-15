@@ -3,6 +3,8 @@ import type { BuiltMessage, TextConnection } from '../../shared/types';
 import { getSecret } from '../storage';
 import { currentPurpose, logRequest } from '../lib/sessionLog';
 import { zdrFetch } from './zdr';
+import { estimateMessagesTokens } from '../../shared/engine/tokens';
+import { ContextBudgetError } from '../../shared/engine/contextBudget';
 
 export interface GenParams {
   temperature: number;
@@ -15,6 +17,16 @@ export interface GenParams {
   repetition_penalty?: number;
   stops?: string[];
   stream: boolean;
+  /** Final request input limit; retries must obey it as well. */
+  inputBudget?: number;
+}
+
+function validateInput(messages: BuiltMessage[], params: GenParams): void {
+  if (params.inputBudget === undefined) return;
+  const tokens = estimateMessagesTokens(messages);
+  if (!Number.isFinite(params.inputBudget) || tokens > params.inputBudget) {
+    throw new ContextBudgetError('This request, including retry instructions, exceeds the available input context.', tokens, params.inputBudget);
+  }
 }
 
 export interface StreamHandle {
@@ -36,6 +48,7 @@ export async function generateText(
   messages: BuiltMessage[],
   params: GenParams,
 ): Promise<StreamHandle> {
+  validateInput(messages, params);
   const tap = logRequest({
     purpose: currentPurpose('generate'),
     provider: conn.provider,
@@ -280,6 +293,7 @@ export async function generateTextComplete(
   messages: BuiltMessage[],
   params: GenParams & { jsonMode?: boolean },
 ): Promise<string> {
+  validateInput(messages, params);
   /**
    * Session terminal (in-memory only). Wraps rather than sprinkles: this and
    * `generateText` are the two places an HTTP call to a provider is actually
@@ -556,6 +570,7 @@ function mergeConsecutive<T extends { role: string; content: string }>(msgs: T[]
 }
 
 export interface GenerateOnceOpts {
+  inputBudget?: number;
   maxTokens?: number;
   temperature?: number;
   /** Prefer provider JSON mode (Gemini responseMimeType / OpenAI response_format). */
@@ -613,6 +628,7 @@ export async function generateOnce(
     max_tokens: maxTokens,
     stream: false,
     jsonMode: opts.jsonMode,
+    inputBudget: opts.inputBudget,
   };
 
   // Structured / Google: non-stream complete is far more reliable than SSE (Flash thinking, empty streams)

@@ -72,6 +72,22 @@ describe('enforceZdrBody', () => {
     expect(() => enforceZdrBody(body({ plugins: [{ id: 'web' }] }))).toThrow(/plugins/i);
   });
 
+  it('explicitly disables context compression while preserving ZDR and idempotence', () => {
+    const once = enforceZdrBody(body());
+    const twice = JSON.parse(enforceZdrBody(once));
+    expect(twice.plugins).toEqual([{ id: 'context-compression', enabled: false }]);
+    expect(twice.provider).toEqual(ZDR_PROVIDER_PREFS);
+    expect(twice.messages).toEqual([{ role: 'user', content: 'hi' }]);
+  });
+
+  it('rejects enabled compression, disguised configurations, and mixed plugins', () => {
+    for (const plugins of [
+      [{ id: 'context-compression' }], [{ id: 'context-compression', enabled: true }],
+      [{ id: 'context-compression', enabled: false, engine: 'middle-out' }],
+      [{ id: 'context-compression', enabled: false }, { id: 'web' }],
+    ]) expect(() => enforceZdrBody(body({ plugins }))).toThrow(ZdrViolationError);
+  });
+
   it('refuses a body it cannot read rather than sending it', () => {
     expect(() => enforceZdrBody('not json')).toThrow(ZdrViolationError);
     expect(() => enforceZdrBody('[1,2,3]')).toThrow(ZdrViolationError);

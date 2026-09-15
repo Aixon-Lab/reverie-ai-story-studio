@@ -1367,6 +1367,24 @@ label { cursor: default; }
 }
 
 .model-picker { margin-top: 4px; }
+.embedding-settings { margin-top: 24px; min-width: 0; }
+.embedding-settings-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.embedding-settings-heading h2 { margin: 0; }
+.embedding-connection-note { padding: 10px 12px; background: var(--surface-1); border: 1px solid var(--hairline); border-radius: 8px; }
+.embedding-selected { display: flex; flex-direction: column; gap: 4px; padding: 12px 0; overflow-wrap: anywhere; }
+.embedding-model-picker .model-picker-row-main { flex-wrap: wrap; gap: 6px; }
+.embedding-model-picker .model-picker-row-text { flex-basis: 180px; overflow-wrap: anywhere; }
+.embedding-model-picker .model-picker-metrics { padding-bottom: 2px; flex-wrap: wrap; }
+.embedding-model-picker .model-picker-hit { padding-right: 12px; }
+.embedding-model-id { display: block; overflow-wrap: anywhere; }
+.embedding-status { display: flex; flex-direction: column; gap: 8px; padding: 12px; margin-top: 12px; border: 1px solid var(--hairline); border-radius: 8px; }
+.embedding-status progress { width: 100%; height: 5px; accent-color: var(--accent); }
+.embedding-status.is-blocked { border-color: var(--danger, #c44); }
+.embedding-error { color: var(--danger, #c44); margin-top: 8px; }
+.embedding-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.embedding-details { border-top: 1px solid var(--hairline); margin-top: 16px; padding-top: 12px; }
+.embedding-details summary { cursor: pointer; }
+.embedding-details p { margin: 10px 0; }
 .model-picker-toolbar {
   display: flex;
   gap: 8px;

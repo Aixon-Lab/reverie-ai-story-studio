@@ -10,6 +10,8 @@
  * server/providers/contextLimits.ts.
  */
 import { MAX_BRAIN_SHARE } from './defaults';
+import { requestBudget } from '../engine/contextBudget';
+import { estimateTokens } from '../engine/tokens';
 
 export interface ContextPlanInput {
   /** Total context window of the *model*, in tokens. */
@@ -24,6 +26,7 @@ export interface ContextPlanInput {
   fixedPromptTokens?: number;
   /** Fractional safety margin for tokenizer drift between estimator and model. */
   safetyFraction?: number;
+  minHistoryTokens?: number;
 }
 
 export interface ContextPlan {
@@ -56,19 +59,17 @@ const MIN_HISTORY_TOKENS = 512;
  * history side, which is where it belongs.
  */
 export function planContext(input: ContextPlanInput): ContextPlan {
-  const modelContext = Math.max(2048, Math.floor(input.modelContext || 8192));
-  const reservedOutput = Math.max(0, Math.min(Math.floor(input.reservedOutput || 0), Math.floor(modelContext * 0.5)));
-  const safetyFraction = input.safetyFraction ?? 0.04;
-  const safetyMargin = Math.ceil(modelContext * safetyFraction);
-
-  const usable = Math.max(1024, modelContext - reservedOutput - safetyMargin);
+  const boundary = requestBudget({ presetContext: input.modelContext, reservedOutput: input.reservedOutput,
+    safetyFraction: input.safetyFraction });
+  const { modelContext, reservedOutput, safetyMargin, inputBudget: usable } = boundary;
 
   const share = clamp(input.share ?? MAX_BRAIN_SHARE, 0, MAX_BRAIN_SHARE);
   let brainCap = Math.floor(usable * share);
 
   // History is never starved: even a fully saturated brain leaves room to talk.
   const fixed = Math.max(0, Math.floor(input.fixedPromptTokens ?? 0));
-  const maxBrainGivenHistory = Math.max(0, usable - fixed - MIN_HISTORY_TOKENS);
+  const floor = Number.isFinite(input.minHistoryTokens) ? Math.max(0, input.minHistoryTokens!) : MIN_HISTORY_TOKENS;
+  const maxBrainGivenHistory = Math.max(0, usable - fixed - floor);
   brainCap = Math.min(brainCap, maxBrainGivenHistory);
 
   const demand = Math.max(0, Math.floor(input.brainDemand ?? brainCap));
@@ -96,7 +97,7 @@ export function planContext(input: ContextPlanInput): ContextPlan {
 export function refitPlan(previous: ContextPlan, next: ContextPlanInput): ContextPlan {
   return planContext({
     ...next,
-    share: next.share ?? previous.effectiveShare,
+    share: next.share ?? MAX_BRAIN_SHARE,
   });
 }
 
@@ -107,6 +108,5 @@ function clamp(n: number, lo: number, hi: number): number {
 
 /** Cheap, dependency-free token estimate (~4 chars/token, punctuation-aware). */
 export function estimateBrainTokens(text: string): number {
-  if (!text) return 0;
-  return Math.ceil(text.length / 3.6);
+  return estimateTokens(text);
 }

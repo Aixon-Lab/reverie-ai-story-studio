@@ -13,6 +13,7 @@ import {
   resolveActiveSkills, shortlistSkills, skillScoutPrompt, skillSelectorTail, splitList,
 } from '../../shared/skills';
 import { estimateTokens } from '../../shared/engine/tokens';
+import { requestBudget } from '../../shared/engine/contextBudget';
 import { generateOnce } from '../providers/text';
 import { runRouted } from '../providers/router';
 import { resolveContextLimit } from '../providers/contextLimits';
@@ -75,6 +76,8 @@ export interface PrepareInput {
   brainTokens: number;
   reservedOutput: number;
   presetMaxContext: number;
+  modelContext?: number;
+  minHistoryTokens?: number;
   /** Skip the selector on turns whose output is not a normal reply. */
   allowSelector: boolean;
 }
@@ -110,18 +113,17 @@ export async function prepareSkillTurn(input: PrepareInput): Promise<SkillTurn> 
   // ---- what gets injected now ----
   // The model's real window, not the preset slider: a skill budget that ignores
   // the model would either waste a million-token context or overflow a small one.
-  const modelContext = await resolveContextLimit(input.settings.textConnection)
+  const modelContext = input.modelContext ?? await resolveContextLimit(input.settings.textConnection)
     .then((l) => l.contextTokens)
     .catch(() => input.presetMaxContext);
-  const usable = Math.max(
-    1024,
-    Math.min(modelContext, input.presetMaxContext) - input.reservedOutput,
-  );
+  const usable = requestBudget({ modelContext, presetContext: input.presetMaxContext,
+    reservedOutput: input.reservedOutput }).inputBudget;
   const budget = planSkillBudget({
     usable,
     fixedPromptTokens: input.fixedPromptTokens,
     brainTokens: input.brainTokens,
     share: cfg.shareOfContext,
+    minHistory: input.minHistoryTokens,
   });
   const composed = composeSkillBlock({ skills: resolved.skills, budget });
 

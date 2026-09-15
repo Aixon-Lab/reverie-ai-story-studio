@@ -339,6 +339,8 @@ export interface Preset {
   min_p: number;
   repetition_penalty: number;
   max_context: number;
+  /** Automatic uses the selected model's window; manual retains this preset's cap. */
+  context_mode?: 'auto' | 'manual';
   max_tokens: number;
   stream: boolean;
   names_behavior: number; // -1 none, 0 default, 1 completion, 2 content
@@ -673,6 +675,7 @@ export interface LocalVisionSettings {
 }
 
 export interface AppSettings {
+  embedding?: import('./embedding').EmbeddingSettings;
   textConnection: TextConnection;
   /** Up to MAX_PINNED_MODELS quick-switch targets. */
   pinnedModels?: PinnedModel[];
@@ -753,6 +756,31 @@ export interface PromptItem {
   role: string;
   tokens: number;
   preview: string;
+  messageId?: string;
+}
+
+/** Content-free receipt for the exact assembled request; never a theoretical allocation. */
+export interface ContextReceipt {
+  model: string;
+  modelContext: number;
+  presetContext: number;
+  context: number;
+  reservedOutput: number;
+  safetyMargin: number;
+  inputBudget: number;
+  totalTokens: number;
+  protectedHistoryTokens: number;
+  includedMessageIds: string[];
+  omittedMessages: { id: string; reason: 'hidden' | 'empty' | 'budget' }[];
+  sections: Record<string, number>;
+  reducedSections: string[];
+  continuity?: { indexedMessages: number; selectedPassages: number; sourceMessageIds: string[] };
+  retrieval?: {
+    mode: 'hybrid' | 'keyword'; embedding: 'idle' | 'loading' | 'ready' | 'unavailable';
+    indexedChunks: number; totalChunks: number; searchedShards: number; totalShards: number;
+    candidates: number; reranked?: number; elapsedMs: number; incomplete: boolean; warning?: string;
+  };
+  warnings: string[];
 }
 
 export interface PromptPlan {
@@ -761,5 +789,7 @@ export interface PromptPlan {
   totalTokens: number;
   /** Scaffolding cost before memory, examples and transcript — see buildPrompt. */
   fixedTokens: number;
+  context: ContextReceipt;
+  includedSkillNames: string[];
   stops: string[];
 }

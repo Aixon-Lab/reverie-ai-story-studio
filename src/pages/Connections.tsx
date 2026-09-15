@@ -1,5 +1,6 @@
 /** Connections page — deep link; day-to-day API/preset/lore edits use top-bar drawers. */
 import { useApp } from '../store';
+import { EmbeddingSettings } from '../components/EmbeddingSettings';
 
 export function Connections() {
   const { setDrawer } = useApp();
@@ -18,6 +19,7 @@ export function Connections() {
           <button className="btn btn-secondary" onClick={() => setDrawer('worldinfo')}>Open World Info</button>
           <button className="btn btn-secondary" onClick={() => setDrawer('persona')}>Open Persona</button>
         </div>
+        <EmbeddingSettings />
       </div>
     </div>
   );

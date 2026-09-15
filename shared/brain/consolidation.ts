@@ -468,6 +468,14 @@ function applyReconsolidation(
     node.gist = (newGist || event.gist).trim();
     node.confidence = clamp01(node.confidence - 0.18);
   }
+  if (event.sourceMessageIds?.length) {
+    node.sourceMessageIds = kind === 'extends'
+      ? [...new Set([...(node.sourceMessageIds ?? []), ...event.sourceMessageIds])]
+      : [...event.sourceMessageIds];
+    node.sourceMessageRevisions = kind === 'extends'
+      ? { ...node.sourceMessageRevisions, ...event.sourceMessageRevisions }
+      : { ...event.sourceMessageRevisions };
+  }
   // Every restabilisation costs accuracy — this is where false memory comes from (§7.3).
   node.fidelity = clamp01(node.fidelity - 0.09);
   node.verbatim = undefined; // the old wording does not survive a rewrite

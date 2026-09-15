@@ -205,6 +205,10 @@ export const api = {
   listPersonas: () => http<Persona[]>('GET', '/personas'),
   savePersonas: (p: Persona[]) => http<Persona[]>('PUT', '/personas', p),
   getSettings: () => http<AppSettings>('GET', '/settings'),
+  embeddingModels: () => http<import('@shared/embedding').EmbeddingModel[]>('GET', '/embedding-models'),
+  embeddingStatus: () => http<import('@shared/embedding').EmbeddingProgress>('GET', '/embedding-status'),
+  retryEmbeddings: () => http<import('@shared/embedding').EmbeddingProgress>('POST', '/embedding-retry'),
+  rebuildEmbeddings: () => http<AppSettings>('POST', '/embedding-rebuild'),
   saveSettings: (s: Partial<AppSettings>) => http<AppSettings>('PUT', '/settings', s),
   listSecrets: () => http<{ keys: string[] }>('GET', '/secrets'),
   setSecret: (key: string, value: string) => http<{ ok: true }>('POST', '/secrets', { key, value }),
@@ -776,6 +780,8 @@ export interface BrainAuditEntry {
 }
 
 export interface ModelLimits {
+  lastRequest?: { at: number; context: import('@shared/types').ContextReceipt };
+  planKind?: 'ceiling-estimate';
   contextTokens: number;
   maxOutputTokens?: number;
   source: string;
@@ -848,7 +854,7 @@ export interface ModelInfo {
 }
 
 export interface StreamCallbacks {
-  onItemization?: (items: PromptItem[], totalTokens: number) => void;
+  onItemization?: (items: PromptItem[], totalTokens: number, context?: import('@shared/types').ContextReceipt) => void;
   onDelta: (text: string) => void;
   /** Which craft documents this turn was actually given, and at what fidelity. */
   onSkills?: (skills: { id: string; name: string; level: string }[]) => void;
@@ -1046,7 +1052,7 @@ function dispatchSseFrame(
     if (data.text) cb.onDelta(data.text);
   } else if (event === 'done') ctl.settleDone(data);
   else if (event === 'error') ctl.settleError(data.message ?? 'Generation error');
-  else if (event === 'itemization') cb.onItemization?.(data.items, data.totalTokens);
+  else if (event === 'itemization') cb.onItemization?.(data.items, data.totalTokens, data.context);
   else if (event === 'skills') cb.onSkills?.(data.skills ?? []);
 }
 

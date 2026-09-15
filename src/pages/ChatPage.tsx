@@ -1267,7 +1267,7 @@ export function ChatPage() {
           ...(intoDraft ? { draft: true } : {}),
         },
         {
-          onItemization: (items, totalTokens) => setInspector(chatId!, items, totalTokens),
+          onItemization: (items, totalTokens, context) => setInspector(chatId!, items, totalTokens, context),
           // Which craft documents this reply was written with. Worth showing:
           // "why did she suddenly fight like that" should have a visible answer.
           onSkills: (list) => setTurnSkills(list),
@@ -4726,28 +4726,43 @@ function CastPanel({
 }
 
 function InspectorPanel({ data, maxContext }: {
-  data?: { items: { source: string; role: string; tokens: number; preview: string }[]; totalTokens: number; at: number };
+  data?: { items: { source: string; role: string; tokens: number; preview: string }[]; totalTokens: number; at: number; context?: import('@shared/types').ContextReceipt };
   maxContext: number;
 }) {
   const [open, setOpen] = useState<number | null>(null);
   if (!data) {
     return (
       <p className="t-caption">
-        No generation yet. The full assembled prompt of the last reply appears here — every block, its role, and its token cost.
+        No generation yet. The last prompt receipt will show block previews and estimated token costs.
       </p>
     );
   }
-  const pct = Math.min(100, Math.round((data.totalTokens / Math.max(maxContext, 1)) * 100));
+  const receipt = data.context;
+  const inputLimit = receipt?.inputBudget ?? maxContext;
+  const pct = Math.min(100, Math.round((data.totalTokens / Math.max(inputLimit, 1)) * 100));
   const hot = pct >= 85;
   return (
     <div>
       <p className="t-caption">
-        Last prompt · {data.totalTokens.toLocaleString()} / {maxContext.toLocaleString()} tokens · {new Date(data.at).toLocaleTimeString()}
+        Last prompt | {data.totalTokens.toLocaleString()} / {inputLimit.toLocaleString()} estimated input tokens | {new Date(data.at).toLocaleTimeString()}
       </p>
       <div className="budget-bar" data-hot={hot || undefined} title={`${pct}% of context`}>
         <span style={{ width: `${pct}%` }} />
       </div>
-      <p className="t-caption" style={{ margin: '6px 0 12px' }}>{pct}% of max context</p>
+      <p className="t-caption" style={{ margin: '6px 0 12px' }}>{pct}% of available input context</p>
+      {receipt && (
+        <div className="t-caption" style={{ marginBottom: 12 }}>
+          <p>{receipt.model} | model {receipt.modelContext.toLocaleString()} | preset {receipt.presetContext.toLocaleString()} | reply reserved {receipt.reservedOutput.toLocaleString()} | safety {receipt.safetyMargin.toLocaleString()}</p>
+          <p>{receipt.includedMessageIds.length} complete messages included | {receipt.omittedMessages.filter(m => m.reason === 'budget').length} omitted for space | {receipt.omittedMessages.filter(m => m.reason === 'hidden').length} hidden</p>
+          {receipt.continuity && <p>Continuity: {receipt.continuity.selectedPassages} source excerpts from {receipt.continuity.indexedMessages} indexed messages.</p>}
+          {receipt.retrieval && <p>Archive search: {receipt.retrieval.mode}; local embeddings {receipt.retrieval.embedding}.
+            {' '}{receipt.retrieval.indexedChunks.toLocaleString()} / {receipt.retrieval.totalChunks.toLocaleString()} chunks indexed,
+            {' '}{receipt.retrieval.candidates} semantic candidates in {receipt.retrieval.elapsedMs} ms.
+            {receipt.retrieval.incomplete && ' Background indexing is still catching up.'}</p>}
+          {receipt.warnings.map(w => <p key={w}>{w}</p>)}
+          {receipt.omittedMessages.length > 0 && <details><summary>Message omissions</summary><ul>{receipt.omittedMessages.map((m, i) => <li key={`${m.id}-${i}`}>{m.id}: {m.reason}</li>)}</ul></details>}
+        </div>
+      )}
       {data.items.map((it, i) => (
         <div key={i} style={{ borderBottom: '1px solid var(--hairline)', padding: '7px 0' }}>
           <button

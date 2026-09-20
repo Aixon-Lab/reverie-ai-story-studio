@@ -6,7 +6,7 @@
  * and a reasoning block that sometimes carries no levels at all.
  */
 import { describe, expect, it } from 'vitest';
-import { mapOpenRouterModel, type OpenRouterModelRaw } from './providers/models';
+import { mapOpenRouterModel, openRouterSupportsKind, type OpenRouterModelRaw } from './providers/models';
 import {
   modelRelevance, formatContext, rankModels, variantsByBase, type CatalogModel,
 } from '../shared/modelCatalog';
@@ -35,6 +35,15 @@ const flash: OpenRouterModelRaw = {
 };
 
 describe('openrouter model mapping', () => {
+  it('keeps decision-only Jev out of prose and image model selection', () => {
+    for (const architecture of [undefined, { modality: 'text->decisions' }, { output_modalities: ['decisions'] }]) {
+      expect(openRouterSupportsKind({ id: 'typesafe/jev-1.13', architecture }, 'text')).toBe(false);
+      expect(openRouterSupportsKind({ id: 'typesafe/jev-1.13', architecture }, 'image')).toBe(false);
+    }
+    expect(openRouterSupportsKind(flash, 'text')).toBe(true);
+    expect(openRouterSupportsKind({ id: 'vendor/legacy' }, 'text')).toBe(true);
+    expect(openRouterSupportsKind({ id: 'vendor/picture', architecture: { output_modalities: ['image'] } }, 'text')).toBe(false);
+  });
   it('reads price, window, output cap, score, and effort levels', () => {
     const m = mapOpenRouterModel(flash, 'text');
     expect(m.pricePromptPerM).toBeCloseTo(0.375, 6);

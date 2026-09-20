@@ -54,11 +54,16 @@ import { consolidateForChat } from './brain';
 import { runWithPurpose } from '../lib/sessionLog';
 import { estimateTokens } from '../../shared/engine/tokens';
 import { createSkillTagFilter, extractSkillTag } from '../../shared/skills';
+import { getJevStatus } from '../providers/jev';
+import { decideJevTurn, decideJevGenesis } from '../jev/workflows';
+import { jevResponseGuidance } from '../jev/response';
 import {
   chatSkillState, decisionFromTag, prepareSkillTurn, scoutSkills, type SkillTurn,
 } from '../skills/service';
 
 export const generate = Router();
+
+generate.get('/jev/status', (_req, res) => res.json(getJevStatus()));
 
 async function loadFormatting(settings: Awaited<ReturnType<typeof loadSettings>>) {
   const [instruct, context, sysprompt, reasoning] = await Promise.all([
@@ -275,6 +280,7 @@ generate.post('/generate', async (req, res) => {
     error: err instanceof Error ? err.message : 'Prompt build failed',
     ...(err instanceof ContextBudgetError ? { code: err.code, requiredTokens: err.requiredTokens, availableTokens: err.availableTokens } : {}),
   });
+  let jevGuidance = '';
   const buildInputFor = (brainText?: string, skills?: { block?: string; selector?: string }): BuildInput => ({
     preset,
     modelContext: modelLimit.contextTokens,
@@ -306,6 +312,7 @@ generate.post('/generate', async (req, res) => {
     brainContext: brainText,
     skillContext: skills?.block,
     skillSelector: skills?.selector,
+    jevGuidance,
     wiSettings: {
       scanDepth: settings.wiSettings.depth,
       budgetPercent: settings.wiSettings.budgetPercent,
@@ -395,6 +402,27 @@ generate.post('/generate', async (req, res) => {
       // than failing the turn over an enhancement.
       if (err instanceof ContextBudgetError) return buildFailure(err);
       console.error('[brain] prompt rebuild with memory failed, sending without it:', err);
+    }
+  }
+
+  // Appraise from this speaker's retained perspective, after recall and budget
+  // allocation. Never hand the classifier raw brains or another character's mind.
+  if (settings.jevEnabled === true && !isNarrator && !isDraftTurn && mode !== 'swipe'
+    && (!generationType || generationType === 'normal')) {
+    const pending = new AbortController();
+    const disconnected = () => pending.abort();
+    res.once('close', disconnected);
+    const ownRecall = brainBlock?.perCharacter.length === 1 && brainBlock.perCharacter[0].characterId === card.id
+      ? plan.includedBrainText : undefined;
+    try {
+      jevGuidance = await jevResponseGuidance(settings, card, history, { signal: pending.signal,
+        perspective: ownRecall ? { characterId: card.id, text: ownRecall } : undefined,
+        userDirection: typeof hint === 'string' ? hint : undefined });
+    } finally { res.off('close', disconnected); }
+    if (pending.signal.aborted || res.destroyed) return;
+    if (jevGuidance) {
+      try { plan = buildPrompt(buildInputFor(brainBlock?.text)); }
+      catch { jevGuidance = ''; } // Preserve the already valid unguided prompt.
     }
   }
 
@@ -1527,7 +1555,7 @@ generate.post('/turn', async (req, res) => {
   if (!group) return res.status(400).json({ error: 'Turn Director requires a group chat.' });
 
   const recentCounts = new Map<string, number>();
-  for (const m of history.slice(-10)) {
+  for (const m of history.filter(m => !m.hiddenFromPrompt && m.text?.trim()).slice(-10)) {
     if (m.speaker.characterId) recentCounts.set(m.speaker.characterId, (recentCounts.get(m.speaker.characterId) ?? 0) + 1);
   }
 
@@ -1538,7 +1566,7 @@ generate.post('/turn', async (req, res) => {
     (c) => !group.disabledMembers.includes(c.id) && !humanSeats.includes(c.id),
   );
 
-  const prompt = turnDirectorPrompt({
+  const turnInput = {
     members: memberCards
       .filter((c) => !group.disabledMembers.includes(c.id))
       .map((c) => ({ card: c, playedByUser: humanSeats.includes(c.id), recentTurns: recentCounts.get(c.id) ?? 0 })),
@@ -1548,17 +1576,20 @@ generate.post('/turn', async (req, res) => {
     genesisEnabled: group.genesisEnabled,
     director: meta.director,
     playAsName: playAsCard?.name ?? null,
-  });
+  };
+  const prompt = turnDirectorPrompt(turnInput);
 
   const conn = settings.utilityConnection ?? settings.textConnection;
-  let decision: TurnDirectorDecision | null = null;
+  let decision: TurnDirectorDecision | null = await decideJevTurn(settings, turnInput);
   try {
     // Only AI-eligible names count as character picks (play-as is not a valid AI next)
-    const raw = await generateOnce(conn, prompt.system, prompt.user, 300);
-    decision = parseTurnDecision(raw, aiEligible.map((c) => c.name), {
-      narratorEnabled: group.narratorEnabled,
-      genesisEnabled: group.genesisEnabled,
-    });
+    if (!decision) {
+      const raw = await generateOnce(conn, prompt.system, prompt.user, 300);
+      decision = parseTurnDecision(raw, aiEligible.map((c) => c.name), {
+        narratorEnabled: group.narratorEnabled,
+        genesisEnabled: group.genesisEnabled,
+      });
+    }
   } catch (err: any) {
     return res.status(502).json({ error: `Turn Director call failed: ${err.message}` });
   }
@@ -1600,6 +1631,9 @@ generate.post('/genesis/scan', async (req, res) => {
     const { settings, history, group, memberCards } = ctx;
     if (!group) return res.status(400).json({ error: 'Genesis scan requires a group chat.' });
     if (!group.genesisEnabled) return res.json({ needed: false, hint: '' });
+
+    const jev = await decideJevGenesis(settings, { history, existingNames: memberCards.map(c => c.name) });
+    if (jev) return res.json(jev);
 
     const conn = settings.utilityConnection ?? settings.textConnection;
     const p = genesisNeedScanPrompt({

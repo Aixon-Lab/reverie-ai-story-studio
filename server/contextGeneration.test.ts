@@ -12,7 +12,9 @@ vi.mock('./retrieval/service', () => ({ archiveRetrieval: { retrieve: async (_id
 }); } } }));
 
 const state = vi.hoisted(() => ({ messages: [] as any[], preset: null as any, settings: null as any,
-  card: null as any, captured: null as any, limit: 16000 }));
+  card: null as any, captured: null as any, limit: 16000, recall: null as any }));
+const guidance = vi.hoisted(() => vi.fn());
+vi.mock('./jev/response', () => ({ jevResponseGuidance: guidance }));
 vi.mock('./storage', () => ({
   dirs: { context: '/synthetic', reasoning: '/synthetic' }, DATA_DIR: '/synthetic',
   readJson: async (_p: string, fallback: unknown) => fallback,
@@ -37,8 +39,8 @@ vi.mock('./providers/text', () => ({
   },
 }));
 vi.mock('./skills/service', () => ({ prepareSkillTurn: async () => null }));
-vi.mock('./brain/store', () => ({ loadBrainIfExists: async () => null }));
-vi.mock('./brain/service', () => ({}));
+vi.mock('./brain/store', () => ({ loadBrainIfExists: async () => state.recall ? {} : null }));
+vi.mock('./brain/service', () => ({ resolveCursor: () => ({ pending: 0 }), buildBrainContext: async () => state.recall }));
 vi.mock('./brain/provision', () => ({}));
 vi.mock('./routes/brain', () => ({}));
 vi.mock('./lib/sessionLog', () => ({ runWithPurpose: async (_purpose: string, fn: () => unknown) => fn() }));
@@ -54,6 +56,8 @@ beforeEach(() => {
     controlledBy: i % 2 ? 'human' : 'ai', speaker: { type: i % 2 ? 'user' : 'character', displayName: i % 2 ? 'Player' : 'Aster' },
     text: `Scene ${i}. ${'The courtyard was quiet. '.repeat(40)}` }));
   state.captured = null;
+  state.recall = null;
+  guidance.mockReset().mockResolvedValue('Preserve established consequences.');
   state.limit = 16000;
 });
 
@@ -63,7 +67,7 @@ async function request(body: Record<string, unknown> = {}) {
   const response = { writableEnded: false,
     status(code: number) { result.status = code; return this; },
     json(value: unknown) { result.json = value; return this; },
-    setHeader() {}, on() {}, write(value: string) { result.events.push(value); },
+    setHeader() {}, on() {}, once() {}, off() {}, write(value: string) { result.events.push(value); },
     end() { this.writableEnded = true; },
   };
   await handler({ body: { chatId: 'synthetic', ...body } }, response);
@@ -71,6 +75,23 @@ async function request(body: Record<string, unknown> = {}) {
 }
 
 describe('generation request integration', () => {
+  it.each([['a'], ['other'], ['a', 'other']])('passes only retained single-speaker recall to Jev: %j', async (...ids) => {
+    state.settings.jevEnabled = true;
+    state.settings.brain.enabled = true;
+    state.recall = { text: '[Aster perspective]\nAster distrusts sealed packages.\nThis is a fallible recollection.',
+      dirty: [], perCharacter: ids.map(characterId => ({ characterId })) };
+    await request({ hint: 'Leave the player free to decide.' });
+    expect(state.captured).toBeTruthy();
+    expect(guidance).toHaveBeenCalledOnce();
+    const options = guidance.mock.calls[0][3];
+    if (ids.length === 1 && ids[0] === 'a') {
+      expect(options.perspective.characterId).toBe('a');
+      expect(options.perspective.text).toContain('fallible recollection');
+      expect(state.captured.messages.some((m: any) => m.content === options.perspective.text)).toBe(true);
+    } else expect(options.perspective).toBeUndefined();
+    expect(options.userDirection).toBe('Leave the player free to decide.');
+  });
+
   it.each([{}, { generationType: 'impersonate', draft: true, draftLength: 5 }])('keeps writing with keyword memory when embeddings are blocked: %j', async body => {
     retrieval.blocked = true;
     const result = await request(body);

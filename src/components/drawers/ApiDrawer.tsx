@@ -221,6 +221,8 @@ export function ApiDrawer({ onClose }: { onClose: () => void }) {
           speaks next, proofreading. Leave both unset to run everything on your main model.
         </p>
 
+        <JevSettings />
+
         <BackgroundModel
           label="Utility model"
           hint="Used for all background work. Falls back to your main model."
@@ -291,6 +293,97 @@ export function ApiDrawer({ onClose }: { onClose: () => void }) {
         {status && <p className="t-caption" style={{ marginTop: 14, color: 'var(--accent)' }}>{status}</p>}
       </div>
     </>
+  );
+}
+
+/** One opt-in for finite decisions; the selected text model still writes replies. */
+export function JevSettings() {
+  const { settings, secretKeys, saveSettings } = useApp();
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  const [status, setStatus] = useState<Awaited<ReturnType<typeof api.jevStatus>> | null>(null);
+  const [statusError, setStatusError] = useState(false);
+  const enabled = settings?.jevEnabled === true;
+  const hasKey = secretKeys.includes('text.openrouter.apiKey');
+
+  useEffect(() => {
+    if (!enabled) {
+      setStatus(null);
+      setStatusError(false);
+      return;
+    }
+    let disposed = false;
+    let timer: ReturnType<typeof setTimeout>;
+    async function refresh() {
+      try {
+        const next = await api.jevStatus();
+        if (!disposed) { setStatus(next); setStatusError(false); }
+      } catch {
+        if (!disposed) setStatusError(true);
+      } finally {
+        if (!disposed) timer = setTimeout(() => void refresh(), 15_000);
+      }
+    }
+    void refresh();
+    return () => { disposed = true; clearTimeout(timer); };
+  }, [enabled]);
+
+  async function update(next: boolean) {
+    setSaving(true);
+    setError('');
+    try {
+      await saveSettings({ jevEnabled: next });
+    } catch {
+      setError('Could not save Jev settings. Please try again.');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <div className="bg-model">
+      <label className="mind-switch">
+        <input
+          type="checkbox"
+          role="switch"
+          checked={enabled}
+          disabled={saving || (!hasKey && !enabled)}
+          aria-describedby="jev-description jev-connection"
+          onChange={(e) => void update(e.target.checked)}
+        />
+        <span>
+          <b>Jev decision assistant</b>
+          <em id="jev-description">
+            Helps select speakers and skills, check Genesis, and guide character reactions using their own memories.
+            Your selected LLM still writes replies and memories.
+          </em>
+        </span>
+      </label>
+      <p id="jev-connection" className="t-caption" style={{ marginTop: 8 }}>
+        {hasKey
+          ? 'Uses your saved OpenRouter API key, regardless of your reply model.'
+          : 'Select OpenRouter above and save its API key to enable Jev. You can then choose any reply model.'}
+        {' '}Zero data retention is required. Unavailable or uncertain decisions fall back automatically.
+        {' '}Jev requests have an input cost; savings depend on the conversation.
+      </p>
+      {enabled && (
+        <p className="t-caption" role="status" style={{ marginTop: 8 }}>
+          {statusError ? 'Jev status is temporarily unavailable.'
+            : !status ? 'Loading Jev status...'
+              : status.state === 'ready' ? 'Jev is available.'
+                : status.state === 'unavailable' ? 'Jev is unavailable; automatic fallback is active.'
+                  : 'Jev is enabled and waiting for a decision.'}
+          {!statusError && status?.reason && <> {status.reason}</>}
+          {!statusError && status && <>
+            {' '}Since server start: {status.requests} requests, {status.failures} failures,
+            {' '}{status.inputTokens.toLocaleString()} input tokens, ${status.cost.toFixed(6)} reported cost.
+            {status.lastLatencyMs !== undefined && <> Last request: {Math.round(status.lastLatencyMs)} ms.</>}
+          </>}
+        </p>
+      )}
+      {saving && <p className="t-caption" role="status">Saving Jev settings...</p>}
+      {error && <p className="t-caption" role="alert" style={{ color: 'var(--danger)' }}>{error}</p>}
+    </div>
   );
 }
 

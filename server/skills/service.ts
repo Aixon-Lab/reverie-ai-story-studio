@@ -18,6 +18,7 @@ import { generateOnce } from '../providers/text';
 import { runRouted } from '../providers/router';
 import { resolveContextLimit } from '../providers/contextLimits';
 import { listEnabledSkills } from './store';
+import { decideJevSkills } from '../jev/workflows';
 
 export function skillSettings(settings: AppSettings): SkillsSettings {
   return { ...DEFAULT_SKILLS_SETTINGS, ...(settings.skills ?? {}) };
@@ -219,6 +220,11 @@ export async function scoutSkills(input: {
   });
 
   try {
+    const classified = await decideJevSkills(input.settings, {
+      roster, activeNames: input.turn.used.map(s => s.name), history: input.history,
+      characterName: input.characterName, personaName: input.persona.name, maxActive: cfg.maxActive,
+    });
+    if (classified !== null) return classified;
     const { value } = await runRouted(
       input.settings,
       'extract',

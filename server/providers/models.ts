@@ -254,7 +254,7 @@ export interface OpenRouterModelRaw {
   name?: string;
   description?: string;
   context_length?: number;
-  architecture?: { modality?: string };
+  architecture?: { modality?: string; output_modalities?: string[] };
   pricing?: {
     prompt?: string; completion?: string; image?: string; request?: string;
     internal_reasoning?: string;
@@ -315,9 +315,17 @@ export function mapOpenRouterModel(m: OpenRouterModelRaw, kind: ModelKind): Mode
   };
 }
 
+/** Decision-only models cannot be used by the chat-completions adapter. */
+export function openRouterSupportsKind(model: OpenRouterModelRaw, kind: ModelKind): boolean {
+  const output = model.architecture?.output_modalities
+    ?? model.architecture?.modality?.split('->')[1]?.split('+');
+  if (output?.length) return output.includes(kind);
+  return !/^typesafe\/jev(?:-|$)/i.test(model.id);
+}
+
 async function fetchOpenRouter(apiKey: string, kind: ModelKind, q?: string): Promise<ModelInfo[]> {
   const url = new URL('https://openrouter.ai/api/v1/models');
-  if (kind === 'image') url.searchParams.set('output_modalities', 'image');
+  url.searchParams.set('output_modalities', kind);
   if (q && q.trim().length >= 2) url.searchParams.set('q', q.trim());
   const res = await zdrFetch(url, {
     headers: {
@@ -328,7 +336,7 @@ async function fetchOpenRouter(apiKey: string, kind: ModelKind, q?: string): Pro
   });
   if (!res.ok) throw new Error(`OpenRouter models ${res.status}: ${(await res.text()).slice(0, 200)}`);
   const json = await res.json() as { data?: OpenRouterModelRaw[] };
-  const list = (json.data ?? []).map((m) => mapOpenRouterModel(m, kind));
+  const list = (json.data ?? []).filter(m => openRouterSupportsKind(m, kind)).map((m) => mapOpenRouterModel(m, kind));
   list.sort((a, b) => a.id.localeCompare(b.id));
   return list;
 }

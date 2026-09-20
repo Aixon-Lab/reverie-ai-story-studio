@@ -63,6 +63,8 @@ npm run dev          # API :6969 · UI :5173 (or next free)
 2. Drop a character card (`.png` / `.json`) on the shelf  
 3. Chat — turn on **Brain** when you want minds that grow  
 
+Optional: enable **Jev decision assistant** in **API → Background models**. It uses your saved OpenRouter key for speaker selection, skill scouting, Genesis checks, and memory-informed character reactions while your chosen LLM writes the dialogue. All Jev requests require zero data retention; unavailable or uncertain decisions retain the existing behavior. The switch is off by default. See [Jev capabilities, privacy, and validation](JEV.md) for limits and measured-versus-unmeasured claims.
+
 ```bash
 npm run build && npm start    # UI + API together on :6969
 ```

@@ -680,6 +680,8 @@ export interface AppSettings {
   /** Up to MAX_PINNED_MODELS quick-switch targets. */
   pinnedModels?: PinnedModel[];
   utilityConnection?: TextConnection | null;
+  /** Opt-in finite-choice decisions via Jev on OpenRouter. ZDR is mandatory. */
+  jevEnabled?: boolean;
   /** Unset behaves as enabled+strict: local-first is the default posture. */
   localVision?: LocalVisionSettings | null;
   /**
@@ -791,5 +793,7 @@ export interface PromptPlan {
   fixedTokens: number;
   context: ContextReceipt;
   includedSkillNames: string[];
+  /** Exact retained recall block, for a character-scoped decision helper. */
+  includedBrainText?: string;
   stops: string[];
 }

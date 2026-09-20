@@ -97,6 +97,8 @@ export interface BuildInput {
    * the inspector shows exactly what a skill cost.
    */
   skillContext?: string;
+  /** Optional, static Jev response guidance; dropped before protected history. */
+  jevGuidance?: string;
   /**
    * Selector tail for the inline skill router — the roster the model picks the
    * *next* turn's skills from. Sits at the very end of the prompt because it is
@@ -413,6 +415,10 @@ export function buildPrompt(input: BuildInput): PromptPlan {
   // after the story summary (which is *what happened*) because this is *what
   // they carry from it* — the model should read the summary as fact and this as
   // the character's own, fallible recollection.
+  if (input.jevGuidance?.trim() && !draftScripted && !isNarratorTurn
+    && (!input.generationType || input.generationType === 'normal')) {
+    pre.push({ source: 'jevGuidance', msg: { role: 'system', content: input.jevGuidance.trim() } });
+  }
   if (input.brainContext?.trim()) {
     pre.push({ source: 'brain', msg: { role: 'system', content: input.brainContext.trim() } });
   }
@@ -738,9 +744,10 @@ export function buildPrompt(input: BuildInput): PromptPlan {
   const skillSlot = pre.find(s => s.source === 'skills');
   const summarySlot = pre.find(s => s.source === 'summary');
   const selectorSlot = tail.find(s => s.source === 'skillSelector');
+  const jevSlot = pre.find(s => s.source === 'jevGuidance');
   const injectionSlots = historySlots.filter(s => !s.messageId);
   const transcriptSlots = historySlots.filter(s => s.messageId && s.msg.content.trim());
-  const preFixed = pre.filter(s => s !== brainSlot && s !== skillSlot && s !== summarySlot);
+  const preFixed = pre.filter(s => s !== brainSlot && s !== skillSlot && s !== summarySlot && s !== jevSlot);
   const tailFixed = tail.filter(s => s !== selectorSlot);
   const separator: Slot = { source: 'newChat', msg: { role: 'system', content: sub(effectiveChatStart) } };
   const fixedTokens = [...preFixed, ...post, ...tailFixed, ...injectionSlots, separator].reduce((n, s) => n + cost(s), 0);
@@ -804,7 +811,9 @@ export function buildPrompt(input: BuildInput): PromptPlan {
   // that does not fit rather than silently truncating its negation or condition.
   const keptSummary = admit(summarySlot, Math.floor(budget * 0.05));
   const keptSelector = admit(selectorSlot, Math.floor(budget * 0.04));
+  const keptJev = admit(jevSlot, Math.min(320, Math.floor(budget * 0.02)));
   const preWithBrain = pre.flatMap(s => {
+    if (s === jevSlot) return keptJev ? [keptJev] : [];
     if (s === brainSlot) return keptBrain ? [keptBrain] : [];
     if (s === skillSlot) return keptSkills ? [keptSkills] : [];
     if (s === summarySlot) return keptSummary ? [keptSummary] : [];
@@ -894,6 +903,7 @@ export function buildPrompt(input: BuildInput): PromptPlan {
   return {
     messages, itemization, totalTokens: totalTokens, fixedTokens,
     includedSkillNames: [...(keptSkills?.msg.content ?? '').matchAll(/^### SKILL: (.+)\r?$/gm)].map(m => m[1].trim()),
+    includedBrainText: keptBrain?.msg.content ?? '',
     context: {
       ...budgetPlan, model: input.model, totalTokens, protectedHistoryTokens,
       includedMessageIds: transcriptSlots.filter(s => keptIds.has(s.messageId!)).map(s => s.messageId!),

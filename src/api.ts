@@ -205,6 +205,15 @@ export const api = {
   listPersonas: () => http<Persona[]>('GET', '/personas'),
   savePersonas: (p: Persona[]) => http<Persona[]>('PUT', '/personas', p),
   getSettings: () => http<AppSettings>('GET', '/settings'),
+  jevStatus: () => http<{
+    state: 'idle' | 'ready' | 'unavailable';
+    reason?: string;
+    requests: number;
+    failures: number;
+    inputTokens: number;
+    cost: number;
+    lastLatencyMs?: number;
+  }>('GET', '/jev/status'),
   embeddingModels: () => http<import('@shared/embedding').EmbeddingModel[]>('GET', '/embedding-models'),
   embeddingStatus: () => http<import('@shared/embedding').EmbeddingProgress>('GET', '/embedding-status'),
   retryEmbeddings: () => http<import('@shared/embedding').EmbeddingProgress>('POST', '/embedding-retry'),

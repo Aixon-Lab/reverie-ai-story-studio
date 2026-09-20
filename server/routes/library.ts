@@ -33,6 +33,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   pinnedModels: [],
   embedding: { provider: 'disabled', model: '', revision: 0 },
   utilityConnection: null,
+  jevEnabled: false,
   // Local-first, strict by default: image understanding happens in-process on
   // this machine, and a local failure stops the scan rather than uploading the
   // picture.
@@ -84,6 +85,8 @@ export async function loadSettings(): Promise<AppSettings> {
   return {
     ...DEFAULT_SETTINGS,
     ...s,
+    // Only explicit boolean consent enables additional provider requests.
+    jevEnabled: s.jevEnabled === true,
     wiSettings: { ...DEFAULT_SETTINGS.wiSettings, ...(s.wiSettings ?? {}) },
     reasoningSettings: { ...DEFAULT_SETTINGS.reasoningSettings, ...(s.reasoningSettings ?? {}) },
     regexScripts: s.regexScripts ?? DEFAULT_SETTINGS.regexScripts,
@@ -622,6 +625,9 @@ library.put('/settings', async (req, res, next) => {
   const write = settingsWrites.catch(() => undefined).then(async () => {
     const prev = await loadSettings();
     const body = req.body as Partial<AppSettings>;
+    if (body.jevEnabled !== undefined && typeof body.jevEnabled !== 'boolean') {
+      return res.status(400).json({ error: 'Jev must be enabled or disabled with a boolean value.' });
+    }
     if (body.embedding !== undefined) {
       const e = body.embedding;
       if (!e || !['disabled', 'openrouter'].includes(e.provider) || typeof e.model !== 'string'

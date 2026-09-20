@@ -37,7 +37,16 @@ export function ApiDrawer({ onClose }: { onClose: () => void }) {
     api.imageCatalog().then(setCatalog).catch(() => {});
   }, []);
 
-  if (!settings) return null;
+  if (!settings) {
+    return (
+      <>
+        <DrawerHeader title="API" onClose={onClose} />
+        <div className="drawer-body">
+          <p className="t-caption">Loading connection…</p>
+        </div>
+      </>
+    );
+  }
 
   const textKeyName = `text.${settings.textConnection.provider}.apiKey`;
   const hasKey = secretKeys.includes(textKeyName) || settings.textConnection.provider === 'custom';

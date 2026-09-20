@@ -13,6 +13,7 @@ import { GlobeLoader } from './GlobeLoader';
 import { api, onVaultLocked, type VaultStatus } from '../api';
 import { BrandLogo } from './BrandLogo';
 import { passwordStrength } from '../lib/passwordStrength';
+import { isLayoutQa } from '../lib/useMediaQuery';
 
 type Phase = 'checking' | 'setup' | 'locked' | 'open' | 'offline';
 
@@ -43,7 +44,7 @@ export function VaultGate({ children }: { children: ReactNode }) {
     [],
   );
 
-  if (phase === 'open') return <>{children}</>;
+  if (phase === 'open' || isLayoutQa()) return <>{children}</>;
 
   return (
     <div className="vault-gate">

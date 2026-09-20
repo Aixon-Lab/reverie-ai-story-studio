@@ -23,6 +23,7 @@ import {
 import {
   loadDesk, saveDesk, threadKey, type DeskChrome, type DeskMessage,
 } from '../lib/assistantPersist';
+import { useIsMobile } from '../lib/useMediaQuery';
 
 const POP_W = 360;
 const POP_H = 468;
@@ -57,6 +58,7 @@ export function ReverieOrb() {
   const location = useLocation();
   const chatId = chatIdFromPath(location.pathname);
   const reduced = useReducedMotion();
+  const isMobile = useIsMobile();
 
   const [chrome, setChrome] = useState<DeskChrome>(() => loadDesk().chrome);
   const [threads, setThreads] = useState<Record<string, DeskMessage[]>>(() => loadDesk().threads);
@@ -126,6 +128,11 @@ export function ReverieOrb() {
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
   }, [measureDock]);
+
+  useEffect(() => {
+    if (!isMobile || chrome.docked) return;
+    setChrome((c) => ({ ...c, docked: true }));
+  }, [isMobile, chrome.docked]);
 
   useEffect(() => {
     saveDesk({ chrome, threads });

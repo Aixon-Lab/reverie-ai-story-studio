@@ -11,22 +11,19 @@ export function BrandLogo({
   showWord?: boolean;
 }) {
   const inner = (
-    <span className={`brand-logo brand-logo-${size}`}>
-      {showWord ? (
-        <img
-          className="brand-logo-wordmark"
-          src="/logo-wordmark.png?v=2"
-          alt="Reverie"
-          draggable={false}
-        />
-      ) : (
-        <img
-          className="brand-logo-mark"
-          src="/logo-standalone.png"
-          alt="Reverie"
-          draggable={false}
-        />
-      )}
+    <span className={`brand-logo brand-logo-${size}${showWord ? '' : ' mark-only'}`}>
+      <img
+        className="brand-logo-wordmark"
+        src="/logo-wordmark.png?v=2"
+        alt={showWord ? 'Reverie' : ''}
+        draggable={false}
+      />
+      <img
+        className="brand-logo-mark"
+        src="/logo-standalone.png"
+        alt={showWord ? '' : 'Reverie'}
+        draggable={false}
+      />
     </span>
   );
 

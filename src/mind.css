@@ -79,7 +79,20 @@
 @media (max-width: 760px) {
   .mind-network { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 360px auto; }
   .mind-network .mind-side { max-height: 240px; }
-  .mind-page { padding: 10px; }
+  .mind-page { padding: 10px 12px calc(12px + env(safe-area-inset-bottom, 0px)); }
+  .mind-head { gap: 8px; }
+  .mind-title { font-size: 17px; }
+  .mind-cast {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 12px 12px;
+  }
+  .mind-cast-settings {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 8px 12px 20px;
+  }
+  .mind-cast-page { padding-bottom: calc(20px + env(safe-area-inset-bottom, 0px)); }
+  .mind-index { padding: 14px 12px calc(20px + env(safe-area-inset-bottom, 0px)); }
+  .mind-index-grid { grid-template-columns: minmax(0, 1fr); }
 }
 
 .mind-side, .mind-inspector {

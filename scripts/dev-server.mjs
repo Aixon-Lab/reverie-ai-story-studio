@@ -1,10 +1,12 @@
 /**
- * Dev API runner — keeps Express on :6969 even if the process crashes.
+ * Dev API runner — keeps Express up even if the process crashes.
+ * Express binds 6969, then 6970, 6971, … if busy (same idea as Vite's UI port).
  * `tsx watch` can leave a live parent with a dead child; this restarts on exit
  * and on changes under server/ + shared/.
  */
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -17,6 +19,9 @@ const watchDirs = [path.join(root, 'server'), path.join(root, 'shared')];
 let child = null;
 let restartTimer = null;
 let shuttingDown = false;
+let failStreak = 0;
+
+const API_URL_FILE = path.join(os.tmpdir(), 'reverie-api-url.txt');
 
 function clearRestart() {
   if (restartTimer) {
@@ -70,14 +75,17 @@ function start() {
       },
     );
     child = proc;
+    setTimeout(() => { if (child === proc) failStreak = 0; }, 8000);
 
     proc.on('exit', (code, signal) => {
       if (child !== proc) return;
       child = null;
       if (shuttingDown) return;
       const detail = signal ? `signal ${signal}` : `code ${code ?? '?'}`;
-      console.error(`[dev:server] API process exited (${detail}); restarting in 1s…`);
-      scheduleRestart('process exit', 1000);
+      failStreak = code ? failStreak + 1 : 0;
+      const delay = Math.min(10_000, 1000 * 2 ** Math.min(Math.max(failStreak - 1, 0), 3));
+      console.error(`[dev:server] API process exited (${detail}); restarting in ${delay / 1000}s…`);
+      scheduleRestart('process exit', delay);
     });
   }, launchDelay);
 }
@@ -114,5 +122,7 @@ if (process.platform === 'win32') {
   process.on('SIGHUP', shutdown);
 }
 
-console.log('[dev:server] watching server/ + shared/ — API on port 6969');
+try { fs.unlinkSync(API_URL_FILE); } catch { /* no stale URL from a previous run */ }
+
+console.log('[dev:server] watching server/ + shared/ — API on 6969 (next free port if busy)');
 start();

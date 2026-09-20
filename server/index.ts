@@ -1,6 +1,10 @@
 import express from 'express';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import type { AddressInfo } from 'node:net';
 import { DATA_DIR, ensureDataDirs } from './storage';
 import { seedContent } from './seed';
 import { enforceAutoLock, initVault, touchActivity, vaultState } from './vault';
@@ -15,10 +19,16 @@ import { terminal } from './routes/terminal';
 import { skillRoutes } from './routes/skills';
 import { assistant } from './routes/assistant';
 
-const PORT = Number(process.env.PORT || 6969);
+const PREFERRED_PORT = Number(process.env.PORT || 6969);
+/** How many consecutive ports to try after the preferred one is taken (6969 → 6989). */
+const PORT_TRIES = 21;
 /** Pin to IPv4 loopback so Vite's proxy (127.0.0.1) never hits a dead ::1 race on Windows. */
 const HOST = process.env.HOST || '127.0.0.1';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+/** Start.bat / Vite read this to follow us when 6969 is busy. */
+const API_URL_FILE = path.join(os.tmpdir(), 'reverie-api-url.txt');
+
+let boundPort = PREFERRED_PORT;
 
 ensureDataDirs();
 initVault(DATA_DIR);
@@ -31,7 +41,7 @@ app.use(express.json({ limit: '64mb' }));
 
 /** Lightweight readiness probe for Start.bat / dev tooling. */
 app.get('/api/health', (_req, res) => {
-  res.json({ ok: true, port: PORT, vault: vaultState() });
+  res.json({ ok: true, port: boundPort, vault: vaultState() });
 });
 
 app.use('/api', vault);
@@ -79,23 +89,55 @@ const autoLockTimer = setInterval(() => {
 }, 15_000);
 autoLockTimer.unref?.();
 
-const server = app.listen(PORT, HOST, () => {
-  console.log(`Reverie server listening on http://${HOST}:${PORT}`);
-  /**
-   * Memory formation must not depend on any single request completing. The
-   * sweeper catches every conversation the inline trigger missed - aborted
-   * streams, swipes, continues, plain user messages, crashes, restarts.
-   */
-  startBrainSweeper();
-});
-
-server.on('error', (err: NodeJS.ErrnoException) => {
-  if (err.code === 'EADDRINUSE') {
-    console.error(
-      `[server] Port ${PORT} is already in use. Close the other Reverie/node process (or whatever holds :${PORT}), then restart.`,
-    );
-  } else {
-    console.error('[server] failed to bind:', err);
+function writeApiUrl(port: number) {
+  try {
+    fs.writeFileSync(API_URL_FILE, `http://${HOST}:${port}`, 'utf8');
+  } catch (err) {
+    console.warn('[server] could not write API URL file:', (err as Error).message);
   }
-  process.exit(1);
-});
+}
+
+/**
+ * Bind preferred port, then +1, +2, … like Vite does for the UI.
+ * Never exit on the first EADDRINUSE — that is what produced the restart loop.
+ */
+function listenOnFreePort(port: number, remaining: number): http.Server {
+  const server = app.listen(port, HOST);
+
+  server.on('listening', () => {
+    const addr = server.address() as AddressInfo | null;
+    boundPort = addr?.port ?? port;
+    writeApiUrl(boundPort);
+    console.log(`Reverie server listening on http://${HOST}:${boundPort}`);
+    if (boundPort !== PREFERRED_PORT) {
+      console.log(`[server] ${PREFERRED_PORT} was busy — using ${boundPort} instead.`);
+    }
+    /**
+     * Memory formation must not depend on any single request completing. The
+     * sweeper catches every conversation the inline trigger missed - aborted
+     * streams, swipes, continues, plain user messages, crashes, restarts.
+     */
+    startBrainSweeper();
+  });
+
+  server.on('error', (err: NodeJS.ErrnoException) => {
+    if (err.code === 'EADDRINUSE' && remaining > 0) {
+      console.warn(`[server] Port ${port} is in use — trying ${port + 1}…`);
+      server.close();
+      listenOnFreePort(port + 1, remaining - 1);
+      return;
+    }
+    if (err.code === 'EADDRINUSE') {
+      console.error(
+        `[server] Ports ${PREFERRED_PORT}–${port} are all in use. Close the other process and retry.`,
+      );
+    } else {
+      console.error('[server] failed to bind:', err);
+    }
+    process.exit(1);
+  });
+
+  return server;
+}
+
+listenOnFreePort(PREFERRED_PORT, PORT_TRIES - 1);

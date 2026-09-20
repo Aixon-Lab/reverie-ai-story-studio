@@ -34,7 +34,7 @@ async function http<T>(
     // Browser network failure (offline / DNS) — not an HTTP status
     throw new ApiError(
       err?.message?.includes('Failed to fetch')
-        ? 'Cannot reach the Reverie server. Run `npm run dev` (or Start.bat) so the API on port 6969 is up, then refresh.'
+        ? 'Cannot reach the Reverie server. Run `npm run dev` (or Start.bat) so the API is up, then refresh.'
         : (err?.message || 'Network error talking to the server.'),
       0,
       'network',
@@ -865,7 +865,7 @@ export interface StreamCallbacks {
 }
 
 const BACKEND_DOWN_MSG =
-  'Reverie API server is not running (port 6969). Use Start.bat or `npm run dev` so both UI and server start, then refresh this page.';
+  'Reverie API server is not running. Use Start.bat or `npm run dev` so both UI and server start, then refresh this page.';
 
 /** Parse a failed API response into a human-readable reason (never bare "500"). */
 async function readFetchError(res: Response): Promise<string> {

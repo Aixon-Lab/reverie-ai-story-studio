@@ -101,8 +101,8 @@ export function PresetComposer() {
   }
 
   return (
-    <div style={{ height: '100%', overflowY: 'auto', padding: '26px 35px' }}>
-      <div style={{ maxWidth: 1080, margin: '0 auto' }}>
+    <div className="page-scroll preset-page">
+      <div className="preset-page-inner">
         <div style={{ display: 'flex', alignItems: 'center', gap: 14, marginBottom: 22, flexWrap: 'wrap' }}>
           <h1 className="t-display-md">Presets</h1>
           <select className="input" style={{ width: 220 }} value={settings.activePresetId}
@@ -138,7 +138,7 @@ export function PresetComposer() {
           </button>
         </div>
 
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 320px', gap: 26, alignItems: 'start' }}>
+        <div className="preset-layout">
           {/* Prompt order */}
           <section className="panel">
             <div style={{ display: 'flex', alignItems: 'baseline', gap: 12, marginBottom: 6 }}>

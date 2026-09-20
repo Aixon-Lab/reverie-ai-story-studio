@@ -108,7 +108,7 @@ export function Home() {
 
   return (
     <div
-      style={{ height: '100%', overflowY: 'auto', padding: '35px 62px' }}
+      className="page-scroll home-page"
       onDragOver={(e) => { e.preventDefault(); setDragOver(true); }}
       onDragLeave={(e) => {
         // ignore leave events that bubble from children
@@ -217,7 +217,7 @@ export function Home() {
         {groups.length > 0 && !selecting && (
           <section style={{ marginBottom: 35 }}>
             <h2 className="t-section" style={{ marginBottom: 12 }}>Groups</h2>
-            <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap' }}>
+            <div className="group-shelf">
               {groups.map((g) => {
                 const members = characters.filter((c) => g.members.includes(c.id));
                 const groupChats = chats.filter((c) => c.groupId === g.id).length;
@@ -305,7 +305,7 @@ export function Home() {
               Click a card to add or remove — same as ST&apos;s + on the character list. Or use the + on the cast strip above.
             </p>
           )}
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(180px, 1fr))', gap: 18 }}>
+          <div className="char-shelf">
             {filtered.map((c) => {
               const isSel = selected.includes(c.id);
               return (

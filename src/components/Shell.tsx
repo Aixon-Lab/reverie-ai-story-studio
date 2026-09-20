@@ -14,17 +14,27 @@ import {
   IconApi, IconCast, IconFormat, IconHome, IconPreset, IconSettings, IconWorld,
 } from './Icons';
 import {
-  BookMarked, Brain, ChevronUp, Layers, Paintbrush, PenLine, Plus, ShieldCheck, Sparkles,
-  SquareTerminal as TerminalIcon, Zap,
+  BookMarked, Brain, ChevronUp, Layers, Menu, Paintbrush, PenLine, Plus, ShieldCheck, Sparkles,
+  SquareTerminal as TerminalIcon, X, Zap,
 } from 'lucide-react';
 import { BrandLogo } from './BrandLogo';
 import { PageLoader } from './GlobeLoader';
 import { useConfirm } from './ConfirmDialog';
 import { characterBlurb, groupBlurb } from '../lib/characterBlurb';
+import { isLayoutQa, useIsMobile } from '../lib/useMediaQuery';
 
 export function Shell({ children }: { children: ReactNode }) {
-  const { loaded, loadAll, settings } = useApp();
-  useEffect(() => { if (!loaded) loadAll().catch(console.error); }, [loaded, loadAll]);
+  const { loaded, loadAll, settings, openDrawer, setDrawer } = useApp();
+  const isMobile = useIsMobile();
+  const location = useLocation();
+  const [navOpen, setNavOpen] = useState(false);
+  useEffect(() => {
+    if (loaded) return;
+    loadAll().catch((err) => {
+      console.error(err);
+      if (isLayoutQa()) useApp.setState({ loaded: true });
+    });
+  }, [loaded, loadAll]);
 
   // Push appearance tokens so chat CSS can fine-tune the messages area
   useEffect(() => {
@@ -40,16 +50,58 @@ export function Shell({ children }: { children: ReactNode }) {
     }
   }, [settings?.appearance?.chatBackground]);
 
+  // Keep the composer above the iOS/Android keyboard without shifting desktop layout.
+  useEffect(() => {
+    const root = document.documentElement;
+    const vv = window.visualViewport;
+    if (!vv) return;
+    const sync = () => {
+      const inset = Math.max(0, window.innerHeight - vv.height - vv.offsetTop);
+      root.style.setProperty('--kb-inset', `${Math.round(inset)}px`);
+    };
+    sync();
+    vv.addEventListener('resize', sync);
+    vv.addEventListener('scroll', sync);
+    return () => {
+      vv.removeEventListener('resize', sync);
+      vv.removeEventListener('scroll', sync);
+      root.style.removeProperty('--kb-inset');
+    };
+  }, []);
+
+  useEffect(() => { setNavOpen(false); }, [location.pathname]);
+  useEffect(() => { if (!isMobile) setNavOpen(false); }, [isMobile]);
+  useEffect(() => {
+    document.documentElement.classList.toggle('is-mobile-chrome', isMobile);
+    return () => document.documentElement.classList.remove('is-mobile-chrome');
+  }, [isMobile]);
+  useEffect(() => { if (openDrawer) setNavOpen(false); }, [openDrawer]);
+
+  function toggleNav() {
+    setNavOpen((open) => {
+      if (!open) setDrawer(null);
+      return !open;
+    });
+  }
+
   return (
     <DrawerHost>
-      <div className="shell">
-        <LeftRail />
+      <div className={`shell${isMobile ? ' is-mobile' : ''}${navOpen ? ' is-nav-open' : ''}`}>
+        <LeftRail isMobile={isMobile} navOpen={navOpen} onClose={() => setNavOpen(false)} />
         <div className="shell-main">
-          <TopBar />
+          <TopBar isMobile={isMobile} navOpen={navOpen} onToggleNav={toggleNav} />
           <main className="shell-content">
             {loaded ? children : <PageLoader label="Loading your world…" />}
           </main>
         </div>
+        {navOpen && (
+          <button
+            type="button"
+            className="shell-nav-backdrop"
+            aria-label="Close menu"
+            onClick={() => setNavOpen(false)}
+          />
+        )}
       </div>
       <PortraitFloat />
       <ReverieOrb />
@@ -107,7 +159,7 @@ const DRAWER_MORE: {
 
 const MORE_DRAWER_IDS = new Set(DRAWER_MORE.map((d) => d.id));
 
-function LeftRail() {
+function LeftRail({ isMobile, navOpen, onClose }: { isMobile: boolean; navOpen: boolean; onClose: () => void }) {
   const nav = useNavigate();
   const location = useLocation();
   const confirm = useConfirm();
@@ -192,7 +244,7 @@ function LeftRail() {
     return { gs, cs };
   }, [groups, characters, newPopupQ]);
 
-  if (collapsed) {
+  if (collapsed && !isMobile) {
     return (
       <aside className="left-rail left-rail-collapsed">
         <div className="rail-collapsed-top" ref={newPopupRef}>
@@ -345,12 +397,31 @@ function LeftRail() {
   }
 
   return (
-    <aside className="left-rail">
+    <aside
+      className="left-rail"
+      aria-hidden={isMobile && !navOpen}
+      inert={isMobile && !navOpen ? true : undefined}
+    >
       <div style={{ display: 'flex', gap: 8, padding: '12px 12px 8px', alignItems: 'center' }}>
         <button className="btn btn-primary btn-sm" style={{ flex: 1 }} onClick={() => setPicking((p) => !p)}>
           + New Chat
         </button>
-        <button className="icon-btn" title="Collapse" onClick={() => setCollapsed(true)} aria-label="Collapse sidebar">
+        <button
+          type="button"
+          className="icon-btn rail-mobile-close"
+          title="Close menu"
+          onClick={onClose}
+          aria-label="Close menu"
+        >
+          <X size={18} strokeWidth={2} />
+        </button>
+        <button
+          type="button"
+          className="icon-btn rail-collapse-btn"
+          title="Collapse"
+          onClick={() => setCollapsed(true)}
+          aria-label="Collapse sidebar"
+        >
           «
         </button>
       </div>
@@ -541,7 +612,15 @@ function RailRow({ label, sub, avatar, onClick, onDelete, active }: {
 }
 
 /** Top bar: brand · you-as-character chip · model chip. Persona drawer opens from the chip. */
-function TopBar() {
+function TopBar({
+  isMobile,
+  navOpen,
+  onToggleNav,
+}: {
+  isMobile: boolean;
+  navOpen: boolean;
+  onToggleNav: () => void;
+}) {
   const { settings, secretKeys, personas, characters, toggleDrawer, openDrawer } = useApp();
 
   const hasKey = !!(settings && (
@@ -567,7 +646,16 @@ function TopBar() {
 
   return (
     <header className="top-bar">
-      <BrandLogo size="md" />
+      <button
+        type="button"
+        className={`shell-nav-toggle${navOpen ? ' is-open' : ''}`}
+        aria-label={navOpen ? 'Close menu' : 'Open menu'}
+        aria-expanded={navOpen}
+        onClick={onToggleNav}
+      >
+        {navOpen ? <X size={20} strokeWidth={2} /> : <Menu size={20} strokeWidth={2} />}
+      </button>
+      <BrandLogo size={isMobile ? 'sm' : 'md'} showWord={!isMobile} />
       <span style={{ flex: 1 }} />
 
       <div className="top-bar-pins">

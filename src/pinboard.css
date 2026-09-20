@@ -12,6 +12,14 @@
 .pinboard .portrait-float-resize { border: 0; border-radius: 0; padding: 0; }
 .btn.pinboard-toggle { width: 34px; height: 34px; min-width: 34px; padding: 0; flex: none; border-radius: 50%; justify-content: center; }
 .top-bar-pins { display: flex; align-items: center; gap: inherit; flex: none; }
+@media (max-width: 1100px), (hover: none) and (pointer: coarse) {
+  .top-bar-pins { gap: 6px; }
+  .btn.pinboard-toggle { width: 36px; height: 36px; min-width: 36px; }
+  .pinboard {
+    max-width: calc(100vw - 16px);
+    max-height: calc(100dvh - 16px - var(--kb-inset, 0px));
+  }
+}
 .top-bar-pins .reverie-dock { width: 34px; height: 34px; border-style: solid; border-color: var(--hairline-strong); }
 .top-bar-pins .reverie-dock.is-occupied { border-color: transparent; }
 .reverie-layer .reverie-orb.is-docked .reverie-orb-ring { background: transparent; border-color: var(--hairline-strong); box-shadow: none; }

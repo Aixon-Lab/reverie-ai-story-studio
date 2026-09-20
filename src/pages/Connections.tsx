@@ -5,7 +5,7 @@ import { EmbeddingSettings } from '../components/EmbeddingSettings';
 export function Connections() {
   const { setDrawer } = useApp();
   return (
-    <div style={{ height: '100%', overflowY: 'auto', padding: '40px 35px' }}>
+    <div className="page-scroll connections-page">
       <div style={{ maxWidth: 560 }}>
         <h1 className="t-display-md" style={{ marginBottom: 10 }}>Connections</h1>
         <p className="t-body-lg t-faint" style={{ marginBottom: 24 }}>

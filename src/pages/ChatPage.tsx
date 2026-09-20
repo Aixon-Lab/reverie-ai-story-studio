@@ -30,9 +30,10 @@ import {
 import type { QuickReply } from '@shared/types';
 import {
   BookOpen, Brain, CaseSensitive, Check, ChevronDown, ChevronUp, Download, EyeOff, GitBranch, GitFork,
-  MessageSquareQuote, PanelRight, PenLine, Save, SkipForward, SpellCheck,
-  Trash2, Undo2, UserRound, Asterisk,
+  MessageSquareQuote, MoreHorizontal, PanelRight, PenLine, Save, SkipForward, SpellCheck,
+  Trash2, Undo2, UserRound, Asterisk, X,
 } from 'lucide-react';
+import { useIsMobile } from '../lib/useMediaQuery';
 import { FormattedMessage } from '../components/FormattedMessage';
 import { GroupMemberStrip } from '../components/GroupMemberStrip';
 import { SoftReveal } from '../components/SoftReveal';
@@ -250,7 +251,10 @@ export function ChatPage() {
   /** Compact tool row: icon-only primary actions; Narrator/Skip in overflow */
   const [compactTools, setCompactTools] = useState(false);
   const [toolsMoreOpen, setToolsMoreOpen] = useState(false);
+  const [headerMoreOpen, setHeaderMoreOpen] = useState(false);
+  const isMobile = useIsMobile();
   const dirBtnRef = useRef<HTMLButtonElement>(null);
+  const headerMoreRef = useRef<HTMLDivElement>(null);
   const turnModeRef = useRef<HTMLDivElement>(null);
   const titleInputRef = useRef<HTMLInputElement>(null);
   const composerActionsRef = useRef<HTMLDivElement>(null);
@@ -1098,6 +1102,29 @@ export function ChatPage() {
     document.addEventListener('mousedown', onDoc);
     return () => document.removeEventListener('mousedown', onDoc);
   }, [toolsMoreOpen]);
+
+  useEffect(() => {
+    if (!headerMoreOpen) return;
+    const onDoc = (e: MouseEvent) => {
+      if (headerMoreRef.current && !headerMoreRef.current.contains(e.target as Node)) {
+        setHeaderMoreOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setHeaderMoreOpen(false);
+    };
+    document.addEventListener('mousedown', onDoc);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDoc);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [headerMoreOpen]);
+
+  useEffect(() => {
+    setHeaderMoreOpen(false);
+    setRail(null);
+  }, [isMobile]);
 
   // The cast picker dismisses like every other menu here: click away or Esc.
   useEffect(() => {
@@ -3112,6 +3139,8 @@ export function ChatPage() {
               </AnimatePresence>
             </div>
           )}
+          <div className="chat-header-overflow" ref={headerMoreRef}>
+          <div className={`chat-header-tools${headerMoreOpen ? ' is-open' : ''}`}>
           {/* Which model is answering — and the pinned alternatives, one click away */}
           <PinnedModelSwitch disabled={busy} />
 
@@ -3169,6 +3198,7 @@ export function ChatPage() {
             onClick={() => {
               setTimelineForkFilterMsgId(null);
               setRail((r) => (r === 'timeline' ? null : 'timeline'));
+              setHeaderMoreOpen(false);
             }}
             title={
               forkTotal
@@ -3210,6 +3240,19 @@ export function ChatPage() {
           >
             <Trash2 size={16} />
           </button>
+          </div>
+          <button
+            type="button"
+            className={`btn btn-sm btn-secondary btn-icon-only chat-header-more-btn${headerMoreOpen ? ' is-open' : ''}`}
+            onClick={() => setHeaderMoreOpen((o) => !o)}
+            title="Chat actions"
+            aria-label="Chat actions"
+            aria-expanded={headerMoreOpen}
+            aria-haspopup="menu"
+          >
+            <MoreHorizontal size={16} />
+          </button>
+          </div>
           <button
             type="button"
             className={`btn btn-sm btn-secondary btn-icon-only panel-toggle-btn${rail ? ' is-open' : ''}`}
@@ -3223,7 +3266,7 @@ export function ChatPage() {
         </div>
 
         <div ref={scrollRef} className="chat-messages" onScroll={onMessagesScroll}>
-          <div style={{ maxWidth: 760, margin: '0 auto', width: '100%', display: 'flex', flexDirection: 'column', gap: 18 }}>
+          <div className="chat-thread">
             {messages.map((m, i) => {
               const isSwipeTarget = inPlaceStream === m.id;
               const canSwipe = m.controlledBy === 'ai' && m.speaker.type !== 'system';
@@ -4002,15 +4045,29 @@ export function ChatPage() {
         </div>
       </div>
 
-      {/* Smooth slide-in right rail — never pops open instantly */}
+      {/* Smooth slide-in right rail — never pops open instantly.
+          On mobile it becomes a full-screen sheet so the transcript keeps its width. */}
       <AnimatePresence initial={false}>
+        {isMobile && rail && (
+          <motion.button
+            key="chat-rail-backdrop"
+            type="button"
+            className="chat-rail-backdrop"
+            aria-label="Close panel"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.2 }}
+            onClick={() => setRail(null)}
+          />
+        )}
         {rail && (
           <motion.aside
             key="chat-rail"
-            className="chat-right-rail"
-            initial={{ width: 0, opacity: 0 }}
-            animate={{ width: RAIL_WIDTH, opacity: 1 }}
-            exit={{ width: 0, opacity: 0 }}
+            className={`chat-right-rail${isMobile ? ' is-sheet' : ''}`}
+            initial={isMobile ? { x: '100%' } : { width: 0, opacity: 0 }}
+            animate={isMobile ? { x: 0 } : { width: RAIL_WIDTH, opacity: 1 }}
+            exit={isMobile ? { x: '100%' } : { width: 0, opacity: 0 }}
             transition={{ duration: 0.32, ease: RAIL_EASE }}
             style={{ overflow: 'hidden' }}
           >
@@ -4027,6 +4084,15 @@ export function ChatPage() {
                     {RAIL_LABEL[t]}
                   </button>
                 ))}
+                <button
+                  type="button"
+                  className="icon-btn rail-sheet-close"
+                  onClick={() => setRail(null)}
+                  aria-label="Close panel"
+                  title="Close panel"
+                >
+                  <X size={18} strokeWidth={2} />
+                </button>
               </div>
               <div className="chat-right-body">
                 {rail === 'cast' && (

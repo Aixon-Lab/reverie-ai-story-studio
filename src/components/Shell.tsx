@@ -14,7 +14,7 @@ import {
   IconApi, IconCast, IconFormat, IconHome, IconPreset, IconSettings, IconWorld,
 } from './Icons';
 import {
-  BookMarked, Brain, ChevronUp, Layers, Menu, Paintbrush, PenLine, Plus, ShieldCheck, Sparkles,
+  BookMarked, BookOpen, Brain, ChevronUp, Layers, Menu, Paintbrush, PenLine, Plus, ShieldCheck, Sparkles,
   SquareTerminal as TerminalIcon, X, Zap,
 } from 'lucide-react';
 import { BrandLogo } from './BrandLogo';
@@ -331,6 +331,9 @@ function LeftRail({ isMobile, navOpen, onClose }: { isMobile: boolean; navOpen: 
           <NavLink to="/" title="Home" className={({ isActive }) => `rail-icon-btn${isActive ? ' is-active' : ''}`}>
             <IconHome size={22} />
           </NavLink>
+          <NavLink to="/novels" title="Novel Studio" className={({ isActive }) => `rail-icon-btn${isActive ? ' is-active' : ''}`}>
+            <BookOpen size={22} strokeWidth={1.75} />
+          </NavLink>
           {DRAWER_PRIMARY.map((d) => (
             <button
               key={d.id}
@@ -516,6 +519,10 @@ function LeftRail({ isMobile, navOpen, onClose }: { isMobile: boolean; navOpen: 
         >
           <IconHome size={20} />
           <span>Home</span>
+        </NavLink>
+        <NavLink to="/novels" className={({ isActive }) => `rail-nav-link${isActive ? ' is-active' : ''}`}>
+          <BookOpen size={20} strokeWidth={1.75} />
+          <span>Novel Studio</span>
         </NavLink>
         {DRAWER_PRIMARY.map((d) => (
           <button

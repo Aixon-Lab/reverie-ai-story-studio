@@ -10,6 +10,7 @@ import { PresetComposer } from './pages/PresetComposer';
 import { MindIndex, MindPage } from './pages/MindPage';
 import { ChatMindPage } from './pages/ChatMindPage';
 import { SkillsPage } from './pages/SkillsPage';
+import { NovelStudio } from './pages/NovelStudio';
 
 export default function App() {
   return (
@@ -29,6 +30,8 @@ export default function App() {
           <Route path="/mind/:chatId" element={<ChatMindPage />} />
           <Route path="/mind/:chatId/:characterId" element={<MindPage />} />
           <Route path="/skills" element={<SkillsPage />} />
+          <Route path="/novels" element={<NovelStudio />} />
+          <Route path="/novels/:novelId" element={<NovelStudio />} />
           <Route path="/creator" element={<CharacterCreator />} />
           <Route path="/creator/:id" element={<CharacterCreator />} />
           {/* legacy studio paths */}

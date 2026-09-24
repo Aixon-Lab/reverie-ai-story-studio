@@ -5,6 +5,8 @@ import type {
   TimelineState, TimelineGraphNode,
 } from '@shared/types';
 import type { ChatSkillState, Skill } from '@shared/skills/types';
+import type { NovelProject, NovelPreview, NovelListItem } from '@shared/novel';
+import type { NovelDocNode } from '@shared/novelDoc';
 import { drainSseFrames, parseSseFrame } from '@shared/engine/sse';
 
 export class ApiError extends Error {
@@ -57,6 +59,24 @@ function brainBase(chatId: string, characterId: string): string {
 }
 
 export const api = {
+  listNovelSources: () => http<NovelPreview[]>('GET', '/novels/sources'),
+  listNovels: () => http<NovelListItem[]>('GET', '/novels'),
+  createNovel: (body: { chatIds: string[]; title?: string; author?: string; genre?: string; themes?: string;
+    tone?: string; pointOfView?: string; tense?: string; styleGuide?: string; instructions?: string;
+    chapterCount?: number; wordsPerChapter?: number; model?: string }) => http<NovelProject>('POST', '/novels', body),
+  getNovel: (id: string) => http<NovelProject>('GET', `/novels/${encodeURIComponent(id)}`),
+  updateNovel: (id: string, patch: Partial<NovelProject>) => http<NovelProject>('PATCH', `/novels/${encodeURIComponent(id)}`, patch),
+  novelSourceStep: (id: string) => http<NovelProject>('POST', `/novels/${encodeURIComponent(id)}/source-step`, {}),
+  planNovel: (id: string) => http<NovelProject>('POST', `/novels/${encodeURIComponent(id)}/plan`, {}),
+  novelDraftStep: (id: string, chapterNumber: number) => http<NovelProject>('POST', `/novels/${encodeURIComponent(id)}/draft-step`, { chapterNumber }),
+  updateNovelChapter: (id: string, number: number, patch: { title?: string; brief?: string; pov?: string; text?: string; document?: NovelDocNode }) =>
+    http<NovelProject>('PATCH', `/novels/${encodeURIComponent(id)}/chapters/${number}`, patch),
+  proofreadNovel: (id: string, chapterNumber: number, cursor: number) =>
+    http<{ edits: { find: string; replace: string; reason: string }[]; next: number; done: boolean }>('POST', `/novels/${encodeURIComponent(id)}/proofread`, { chapterNumber, cursor }),
+  reviseNovel: (id: string, chapterNumber: number, selection: string, instruction: string) =>
+    http<{ proposal: string }>('POST', `/novels/${encodeURIComponent(id)}/revise`, { chapterNumber, selection, instruction }),
+  uploadNovelCover: (id: string, dataBase64: string) => http<NovelProject>('POST', `/novels/${encodeURIComponent(id)}/cover`, { dataBase64 }),
+  deleteNovel: (id: string) => http<{ ok: true }>('DELETE', `/novels/${encodeURIComponent(id)}`),
   listCharacters: () => http<CharacterCard[]>('GET', '/characters'),
   importCharacter: (filename: string, dataBase64: string) => http<CharacterCard>('POST', '/characters/import', { filename, dataBase64 }),
   createCharacter: (card: Partial<CharacterCard>) => http<CharacterCard>('POST', '/characters', card),

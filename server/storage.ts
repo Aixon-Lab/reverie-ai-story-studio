@@ -46,6 +46,7 @@ export const dirs = {
   brains: path.join(DATA_DIR, 'brains'),
   /** Global craft documents any character can draw on (see docs/skills-system.md). */
   skills: path.join(DATA_DIR, 'skills'),
+  novels: path.join(DATA_DIR, 'novels'),
 };
 
 export function ensureDataDirs(): void {

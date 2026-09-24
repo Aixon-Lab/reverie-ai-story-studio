@@ -44,6 +44,12 @@ function apiProxyPlugin(): Plugin {
     configureServer(vite: ViteDevServer) {
       vite.middlewares.use((req, res, next) => {
         if (!req.url?.startsWith('/api')) return next();
+        // Isolated UI review: render layoutqa without contacting local user data.
+        if (process.env.REVERIE_NO_API === '1') {
+          res.writeHead(503, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: 'API disabled for isolated UI review.', code: 'qa_no_api' }));
+          return;
+        }
         const dest = new URL(req.url, readApiOrigin());
         const headers = { ...req.headers, host: dest.host };
         delete headers.connection;

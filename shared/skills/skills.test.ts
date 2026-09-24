@@ -53,10 +53,10 @@ describe('parseSkillDoc', () => {
   });
 
   it('round-trips through export', () => {
-    const skill = makeSkill({ id: 'a', name: 'Seduction', keywords: ['flirt'], tags: ['social'] });
+    const skill = makeSkill({ id: 'a', name: 'Navigation', keywords: ['trail'], tags: ['practical'] });
     const doc = parseSkillDoc(exportSkillDoc(skill));
-    expect(doc.name).toBe('Seduction');
-    expect(doc.keywords).toEqual(['flirt']);
+    expect(doc.name).toBe('Navigation');
+    expect(doc.keywords).toEqual(['trail']);
     expect(doc.body.trim()).toBe(skill.body.trim());
   });
 });
@@ -77,9 +77,9 @@ describe('sections and digest', () => {
 
 describe('extractSkillTag', () => {
   it('pulls names and strips the tag', () => {
-    const r = extractSkillTag('She lunges.\n\n[[SKILLS: Martial Arts, Seduction]]');
+    const r = extractSkillTag('She lunges.\n\n[[SKILLS: Martial Arts, Navigation]]');
     expect(r.found).toBe(true);
-    expect(r.names).toEqual(['martial arts', 'seduction']);
+    expect(r.names).toEqual(['martial arts', 'navigation']);
     expect(r.text).toBe('She lunges.');
   });
 

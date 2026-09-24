@@ -260,7 +260,7 @@ export function SkillsPage() {
               </p>
               <p className="t-caption t-faint">
                 A skill is a broad document about doing one thing well — writing a fight, cooking,
-                reading a room, seduction. Keep them setting-agnostic so any character in any world
+                reading a room, navigation. Keep them setting-agnostic so any character in any world
                 can adapt them.
               </p>
             </div>

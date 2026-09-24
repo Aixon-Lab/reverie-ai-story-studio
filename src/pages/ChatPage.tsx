@@ -3233,6 +3233,15 @@ export function ChatPage() {
           </a>
           <button
             type="button"
+            className="btn btn-sm btn-secondary btn-icon-only"
+            onClick={() => nav(`/novels?chat=${encodeURIComponent(meta.id)}`)}
+            title="Turn this conversation into a novel"
+            aria-label="Turn into a novel"
+          >
+            <BookOpen size={16} />
+          </button>
+          <button
+            type="button"
             className="btn btn-sm btn-ghost btn-danger btn-icon-only"
             onClick={() => void deleteChat()}
             title="Delete chat"

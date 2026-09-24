@@ -2,7 +2,7 @@
  * Skills — global craft documents any character can draw on.
  *
  * A skill is a long, deliberately *broad* document about how to do one thing
- * well (write martial arts action, cook, seduce, manipulate, dance). It is not
+ * well (write martial arts action, cook, navigate, negotiate, dance). It is not
  * lore and not a character trait: it is craft knowledge the story can adapt.
  * The same kung-fu skill must serve a Shaolin monk and a college nerd who has
  * never thrown a punch — so skills describe principles, vocabulary and failure

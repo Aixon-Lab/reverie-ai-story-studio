@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { ArrowLeft, ArrowRight, BookOpen, Check, ChevronRight, CircleStop, Download, FileText, ImagePlus, PenLine, Play, Plus, RefreshCw, Sparkles, Trash2 } from 'lucide-react';
+import { ArrowLeft, ArrowRight, BookOpen, Check, ChevronRight, CircleStop, Download, FileText, ImagePlus, PenLine, Play, Plus, Sparkles, Trash2, X } from 'lucide-react';
 import type { NovelChapter, NovelListItem, NovelPreview, NovelProject, NovelTypography } from '@shared/novel';
 import type { NovelDocNode } from '@shared/novelDoc';
 import { novelWordCount } from '@shared/novel';
@@ -14,6 +14,15 @@ import './novel.css';
 
 type Tab = 'source' | 'outline' | 'write' | 'book';
 type Edit = { find: string; replace: string; reason: string };
+type OutlineSettings = Pick<NovelProject, 'chapterCount' | 'wordsPerChapter' | 'instructions' | 'styleGuide'>;
+type BookSettings = Pick<NovelProject, 'title' | 'author' | 'subtitle' | 'typography' | 'model'>;
+
+function outlineSettings(project: NovelProject): OutlineSettings {
+  return { chapterCount: project.chapterCount, wordsPerChapter: project.wordsPerChapter, instructions: project.instructions, styleGuide: project.styleGuide };
+}
+function bookSettings(project: NovelProject): BookSettings {
+  return { title: project.title, author: project.author, subtitle: project.subtitle, typography: project.typography, model: project.model };
+}
 
 function errorText(error: unknown): string { return error instanceof Error ? error.message : 'Something went wrong.'; }
 function formatWords(n: number): string { return n.toLocaleString(); }
@@ -85,6 +94,8 @@ export function NovelStudio() {
   const [docDirty, setDocDirty] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
   const [chosenChats, setChosenChats] = useState<string[]>([]);
+  const [outlineDraft, setOutlineDraft] = useState<OutlineSettings | null>(null);
+  const [bookDraft, setBookDraft] = useState<BookSettings | null>(null);
   const [form, setForm] = useState({ title: '', author: '', genre: '', themes: '', tone: '', pointOfView: 'Third person limited', tense: 'Past', chapterCount: 12, wordsPerChapter: 2200, styleGuide: '', instructions: '', model: '' });
   const [editor, setEditor] = useState('');
   const [editorDirty, setEditorDirty] = useState(false);
@@ -96,16 +107,54 @@ export function NovelStudio() {
   const [proofDone, setProofDone] = useState(false);
   const stopRef = useRef(false);
   const editorRef = useRef<HTMLTextAreaElement>(null);
+  const modalRef = useRef<HTMLElement>(null);
+  const modalCloseRef = useRef<HTMLButtonElement>(null);
+  const modalBusyRef = useRef(busy);
+  modalBusyRef.current = busy;
+  const outlineDirty = !!project && !!outlineDraft && JSON.stringify(outlineDraft) !== JSON.stringify(outlineSettings(project));
+  const bookDirty = !!project && !!bookDraft && JSON.stringify(bookDraft) !== JSON.stringify(bookSettings(project));
 
   useEffect(() => {
-    if (!editorDirty && !docDirty) return;
+    if (!project) return;
+    if (tab === 'outline') setOutlineDraft(outlineSettings(project));
+    if (tab === 'book') setBookDraft(bookSettings(project));
+  }, [tab, project?.id]);
+
+  useEffect(() => {
+    if (!createOpen) return;
+    const previousFocus = document.activeElement;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const focusFrame = requestAnimationFrame(() => modalCloseRef.current?.focus());
+    const handleKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !modalBusyRef.current) { event.preventDefault(); setCreateOpen(false); }
+      if (event.key !== 'Tab') return;
+      const controls = [...(modalRef.current?.querySelectorAll<HTMLElement>('button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), summary, [tabindex]:not([tabindex="-1"])') ?? [])]
+        .filter(control => control.getClientRects().length > 0);
+      if (!controls.length) return;
+      const first = controls[0];
+      const last = controls[controls.length - 1];
+      if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
+      else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
+    };
+    document.addEventListener('keydown', handleKey);
+    return () => {
+      cancelAnimationFrame(focusFrame);
+      document.removeEventListener('keydown', handleKey);
+      document.body.style.overflow = previousOverflow;
+      if (previousFocus instanceof HTMLElement && previousFocus.isConnected) previousFocus.focus();
+    };
+  }, [createOpen]);
+
+  useEffect(() => {
+    if (!editorDirty && !docDirty && !outlineDirty && !bookDirty) return;
     const warn = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = ''; };
     window.addEventListener('beforeunload', warn);
     return () => window.removeEventListener('beforeunload', warn);
-  }, [editorDirty, docDirty]);
+  }, [editorDirty, docDirty, outlineDirty, bookDirty]);
 
   function canLeaveEditor(): boolean {
-    if (editorDirty || docDirty) {
+    if (editorDirty || docDirty || (tab === 'outline' && outlineDirty) || (tab === 'book' && bookDirty)) {
       setError('Save your manuscript changes before leaving this section.');
       return false;
     }
@@ -115,6 +164,7 @@ export function NovelStudio() {
   useEffect(() => {
     let cancelled = false;
     setLoading(true); setError('');
+    setOutlineDraft(null); setBookDraft(null);
     const load = novelId ? api.getNovel(novelId) : Promise.all([api.listNovelSources(), api.listNovels()]);
     void load.then(result => {
       if (cancelled) return;
@@ -125,9 +175,9 @@ export function NovelStudio() {
         setTab(p.chapters.length ? 'write' : p.sources.every(s => s.cursor >= s.total) ? 'outline' : 'source');
       } else {
         const [previews, list] = result as [NovelPreview[], NovelListItem[]];
-        setSources(previews); setBooks(list); setProject(null);
+        setSources(previews.filter(source => source.messageCount > 0)); setBooks(list); setProject(null);
         const pre = searchParams.get('chat');
-        if (pre && previews.some(s => s.chatId === pre)) { setChosenChats([pre]); setCreateOpen(true); }
+        if (pre && previews.some(s => s.chatId === pre && s.messageCount > 0)) { setChosenChats([pre]); setCreateOpen(true); }
       }
     }).catch(e => !cancelled && setError(errorText(e))).finally(() => !cancelled && setLoading(false));
     return () => { cancelled = true; };
@@ -155,11 +205,23 @@ export function NovelStudio() {
   }
 
   async function updateProject(patch: Partial<NovelProject>) {
-    if (!project) return;
+    if (!project) return null;
     setBusy('save-project'); setError('');
-    try { setProject(await api.updateNovel(project.id, patch)); }
-    catch (e) { setError(errorText(e)); }
+    try { const saved = await api.updateNovel(project.id, patch); setProject(saved); return saved; }
+    catch (e) { setError(errorText(e)); return null; }
     finally { setBusy(''); }
+  }
+
+  async function saveOutlineSettings() {
+    if (!outlineDraft || !outlineDirty) return;
+    const saved = await updateProject(outlineDraft);
+    if (saved) setOutlineDraft(outlineSettings(saved));
+  }
+
+  async function saveBookSettings() {
+    if (!bookDraft || !bookDirty) return;
+    const saved = await updateProject(bookDraft);
+    if (saved) setBookDraft(bookSettings(saved));
   }
 
   async function readSources(all: boolean) {
@@ -298,46 +360,67 @@ export function NovelStudio() {
 
   if (loading) return <PageLoader label="Opening Novel Studio…" />;
 
-  if (!novelId) return <div className="novel-page novel-index">
+  if (!novelId) return <div className={`novel-page novel-index${books.length || error ? " has-books" : " is-empty"}`}>
     <header className="novel-index-hero">
       <div className="novel-eyebrow"><span className="novel-spark" /> REVERIE / NOVEL STUDIO</div>
       <h1>Live the story.<br/><em>Write the book.</em></h1>
       <p>The conversations you shape become the raw material for a novel. Choose a story, set the direction, then write chapter by chapter with an editor that remembers what came before.</p>
       <button className="novel-primary" onClick={() => setCreateOpen(true)}><Plus size={17}/> New manuscript <ArrowRight size={17}/></button>
-      <div className="novel-hero-decoration" aria-hidden="true"><span>01</span><span>the story is yours</span></div>
+      <div className="novel-hero-sequence" aria-hidden="true"><div><span>01</span><strong>Live</strong><small>Enter the scene</small></div><div><span>02</span><strong>Shape</strong><small>Direct what follows</small></div><div><span>03</span><strong>Write</strong><small>Make it a book</small></div></div>
     </header>
     {error && <div className="novel-error" role="alert">{error}</div>}
-    <section className="novel-library">
+    {books.length > 0 && <section className="novel-library">
       <div className="novel-section-head"><div><span className="novel-overline">YOUR SHELF</span><h2>Manuscripts</h2></div><span>{books.length} {books.length === 1 ? 'book' : 'books'}</span></div>
-      {books.length ? <div className="novel-book-grid">{books.map(book => <button key={book.id} className="novel-book-card" onClick={() => navigate(`/novels/${book.id}`)}>
+      <div className="novel-book-grid">{books.map(book => <button key={book.id} className="novel-book-card" onClick={() => navigate(`/novels/${book.id}`)}>
         <span className="novel-book-cover">{book.cover ? <img src={`/api/novels/${book.id}/cover?v=${book.cover.updatedAt}`} alt=""/> : <><BookOpen size={26}/><span>REVERIE ORIGINAL</span></>}</span>
         <span className="novel-book-info"><strong>{book.title}</strong><small>{book.genre || book.sources.map(s => s.kind).join(' + ')} · {formatWords(book.totalWords)} words</small><span className="novel-book-progress"><i style={{width:`${book.chapterCount ? Math.min(100, book.chapterProgress / book.chapterCount * 100) : 0}%`}}/></span><small>{book.chapterProgress} of {book.chapterCount} chapters drafted</small></span><ChevronRight size={18}/>
-      </button>)}</div> : <div className="novel-empty"><BookOpen size={25}/><strong>Your shelf is waiting.</strong><p>Start with one conversation or bring several threads together.</p></div>}
-    </section>
-    {createOpen && <div className="novel-modal-backdrop" onMouseDown={e => { if (e.target === e.currentTarget && !busy) setCreateOpen(false); }}><section className="novel-create-modal" role="dialog" aria-modal="true" aria-label="New manuscript">
-      <div className="novel-modal-top"><span className="novel-overline">NEW MANUSCRIPT</span><button className="novel-text-button" onClick={() => setCreateOpen(false)}>Close</button></div>
-      <h2>Choose a story to tell.</h2><p className="novel-muted">Your conversations are frozen as private source copies for this book. Select up to five.</p>
-      <div className="novel-source-picker">{sources.map(source => <button key={source.chatId} type="button" className={`novel-source-card${chosenChats.includes(source.chatId) ? ' is-selected' : ''}`} onClick={() => chooseSource(source.chatId)}>
-        <span className="novel-source-check">{chosenChats.includes(source.chatId) && <Check size={13}/>}</span><span><strong>{source.title}</strong><small>{source.kind} · {formatWords(source.messageCount)} messages{source.cast.length ? ` · ${source.cast.slice(0,3).join(', ')}` : ''}</small>{source.themes.length > 0 && <span className="novel-tags">{source.themes.map(t => <i key={t}>{t}</i>)}</span>}</span>
       </button>)}</div>
-      {!sources.length && <p className="novel-muted">Start a conversation first, then return here to turn it into a book.</p>}
-      <div className="novel-form-grid">
-        <label>Working title<input value={form.title} onChange={e => setForm({...form,title:e.target.value})} placeholder={selectedSources[0]?.title || 'A title for your book'}/></label>
-        <label>Author<input value={form.author} onChange={e => setForm({...form,author:e.target.value})} placeholder="Your name"/></label>
-        <label>Genre<input value={form.genre} onChange={e => setForm({...form,genre:e.target.value})} placeholder={suggestedThemes[0] || 'Literary fiction, fantasy…'}/></label>
-        <label>Themes<input value={form.themes} onChange={e => setForm({...form,themes:e.target.value})} placeholder={suggestedThemes.join(', ') || 'Trust, belonging, ambition…'}/></label>
-        <label>Chapters<input type="number" min="1" max="40" value={form.chapterCount} onChange={e => setForm({...form,chapterCount:Number(e.target.value)})}/></label>
-        <label>Words per chapter<input type="number" min="500" max="5000" step="100" value={form.wordsPerChapter} onChange={e => setForm({...form,wordsPerChapter:Number(e.target.value)})}/></label>
-        <label>Tone<input value={form.tone} onChange={e => setForm({...form,tone:e.target.value})} placeholder="Intimate, tense, wry…"/></label>
-        <label>Point of view<select value={form.pointOfView} onChange={e => setForm({...form,pointOfView:e.target.value})}><option>Third person limited</option><option>First person</option><option>Third person omniscient</option><option>Multiple viewpoints</option></select></label>
-        <label>Tense<select value={form.tense} onChange={e => setForm({...form,tense:e.target.value})}><option>Past</option><option>Present</option></select></label>
-        <label className="novel-span-2">Story direction<textarea value={form.instructions} onChange={e => setForm({...form,instructions:e.target.value})} placeholder="What should the novel keep, reshape, or leave unresolved?" rows={3}/></label>
-        <label className="novel-span-2">Prose style<textarea value={form.styleGuide} onChange={e => setForm({...form,styleGuide:e.target.value})} placeholder="Describe rhythm, detail, atmosphere, dialogue, and any boundaries in your own words." rows={2}/></label>
-      </div>
-      <details className="novel-model-details"><summary>Optional OpenRouter writing model <span>{form.model || (settings?.textConnection.provider === 'openrouter' ? `Use ${settings.textConnection.model}` : 'Choose a model')}</span></summary><ModelPicker provider="openrouter" kind="text" value={form.model} onChange={model => setForm({...form,model})}/></details>
-      {error && <div className="novel-error" role="alert">{error}</div>}
-      <div className="novel-modal-actions"><span>Private on this device · OpenRouter ZDR for AI steps</span><button className="novel-primary" disabled={!!busy || !chosenChats.length} onClick={() => void create()}>{busy === 'create' ? 'Creating…' : 'Create manuscript'} <ArrowRight size={17}/></button></div>
-    </section></div>}
+    </section>}
+    {createOpen && <div className="novel-modal-backdrop" onMouseDown={e => { if (e.target === e.currentTarget && !busy) setCreateOpen(false); }}>
+      <section ref={modalRef} className="novel-create-modal" role="dialog" aria-modal="true" aria-labelledby="novel-create-title" aria-describedby="novel-create-description">
+        <header className="novel-modal-header">
+          <div className="novel-modal-top"><span className="novel-overline">REVERIE / NEW MANUSCRIPT</span><button ref={modalCloseRef} type="button" className="novel-modal-close" aria-label="Close new manuscript" disabled={!!busy} onClick={() => setCreateOpen(false)}><X size={18}/><span>Close</span></button></div>
+          <h2 id="novel-create-title">Begin with a story.</h2>
+          <p id="novel-create-description">Choose the conversations behind your book, then give the manuscript its direction.</p>
+        </header>
+        <div className="novel-modal-body">
+          <section className="novel-create-section" aria-labelledby="novel-source-heading">
+            <div className="novel-create-section-head"><div><span className="novel-create-step">01</span><div><h3 id="novel-source-heading">Source conversations</h3><p>Select up to five. Each becomes a private, frozen source for this book.</p></div></div><span>{chosenChats.length} / 5 selected</span></div>
+            {sources.length ? <div className="novel-source-picker">{sources.map(source => <button key={source.chatId} type="button" aria-pressed={chosenChats.includes(source.chatId)} disabled={chosenChats.length >= 5 && !chosenChats.includes(source.chatId)} className={`novel-source-card${chosenChats.includes(source.chatId) ? ' is-selected' : ''}`} onClick={() => chooseSource(source.chatId)}>
+              <span className="novel-source-check">{chosenChats.includes(source.chatId) && <Check size={13}/>}</span>
+              <span className="novel-source-card-copy"><span className="novel-source-card-meta">{source.kind === 'group' ? 'GROUP STORY' : source.kind === 'solo' ? 'ONE-ON-ONE' : 'SCENE'}<i/>{formatWords(source.messageCount)} messages</span><strong>{source.title}</strong><small>{source.cast.length ? source.cast.slice(0, 3).join(', ') : 'A story in progress'}{source.cast.length > 3 ? ` +${source.cast.length - 3}` : ''}</small>{source.themes.length > 0 && <span className="novel-tags">{source.themes.map(theme => <i key={theme}>{theme}</i>)}</span>}</span>
+            </button>)}</div> : <div className="novel-source-empty"><BookOpen size={22}/><strong>No conversations yet</strong><p>Start a story with a character or a group, then return to shape it into a book.</p></div>}
+          </section>
+          <section className="novel-create-section" aria-labelledby="novel-shape-heading">
+            <div className="novel-create-section-head"><div><span className="novel-create-step">02</span><div><h3 id="novel-shape-heading">The shape of the book</h3><p>These choices guide the outline. You can refine them later.</p></div></div></div>
+            <div className="novel-form-grid">
+              <label>Working title<input value={form.title} onChange={e => setForm({...form,title:e.target.value})} placeholder={selectedSources[0]?.title || 'Your book title'}/></label>
+              <label>Author<input value={form.author} onChange={e => setForm({...form,author:e.target.value})} placeholder="Name on the cover"/></label>
+              <label>Genre<input value={form.genre} onChange={e => setForm({...form,genre:e.target.value})} placeholder={suggestedThemes[0] || 'Literary fiction, fantasy...'}/></label>
+              <label>Themes<input value={form.themes} onChange={e => setForm({...form,themes:e.target.value})} placeholder={suggestedThemes.join(', ') || 'Trust, belonging, ambition...'}/></label>
+              <label>Chapters<input type="number" min="1" max="40" value={form.chapterCount} onChange={e => setForm({...form,chapterCount:Number(e.target.value)})}/></label>
+              <label>Words per chapter<input type="number" min="500" max="5000" step="100" value={form.wordsPerChapter} onChange={e => setForm({...form,wordsPerChapter:Number(e.target.value)})}/></label>
+            </div>
+          </section>
+          <section className="novel-create-section" aria-labelledby="novel-voice-heading">
+            <div className="novel-create-section-head"><div><span className="novel-create-step">03</span><div><h3 id="novel-voice-heading">Voice and direction</h3><p>Set the atmosphere and tell the writer what matters.</p></div></div></div>
+            <div className="novel-form-grid">
+              <label>Tone<input value={form.tone} onChange={e => setForm({...form,tone:e.target.value})} placeholder="Intimate, tense, wry..."/></label>
+              <label>Point of view<select value={form.pointOfView} onChange={e => setForm({...form,pointOfView:e.target.value})}><option>Third person limited</option><option>First person</option><option>Third person omniscient</option><option>Multiple viewpoints</option></select></label>
+              <label>Tense<select value={form.tense} onChange={e => setForm({...form,tense:e.target.value})}><option>Past</option><option>Present</option></select></label>
+              <span className="novel-form-hint">A consistent point of view gives the chapters a stronger throughline.</span>
+              <label className="novel-span-2">Story direction<textarea value={form.instructions} onChange={e => setForm({...form,instructions:e.target.value})} placeholder="What should the novel keep, reshape, or leave unresolved?" rows={3}/></label>
+              <label className="novel-span-2">Prose style<textarea value={form.styleGuide} onChange={e => setForm({...form,styleGuide:e.target.value})} placeholder="Describe rhythm, detail, atmosphere, dialogue, and any boundaries in your own words." rows={2}/></label>
+            </div>
+            <details className="novel-model-details"><summary>Optional OpenRouter writing model <span>{form.model || (settings?.textConnection.provider === 'openrouter' ? `Use ${settings.textConnection.model}` : 'Choose a model')}</span></summary><ModelPicker provider="openrouter" kind="text" value={form.model} onChange={model => setForm({...form,model})}/></details>
+          </section>
+        </div>
+        <footer className="novel-modal-footer">
+          {error && <div className="novel-error" role="alert">{error}<button type="button" onClick={() => setError('')}>Dismiss</button></div>}
+          <div className="novel-modal-actions"><div className="novel-modal-assurance"><span className="novel-assurance-dot"/><span>{chosenChats.length ? `${chosenChats.length} ${chosenChats.length === 1 ? 'story' : 'stories'} selected` : 'Select a story to continue'}<small>Private on this device | OpenRouter ZDR for AI steps</small></span></div><button type="button" className="novel-primary" disabled={!!busy || !chosenChats.length} onClick={() => void create()}>{busy === 'create' ? 'Creating...' : 'Create manuscript'} <ArrowRight size={17}/></button></div>
+        </footer>
+      </section>
+    </div>}
   </div>;
 
   if (!project) return <div className="novel-page"><div className="novel-error">{error || 'This manuscript could not be opened.'}</div><button className="novel-text-button" onClick={() => navigate('/novels')}>Back to shelf</button></div>;
@@ -345,6 +428,8 @@ export function NovelStudio() {
   const sourceDone = project.sources.every(s => s.cursor >= s.total);
   const complete = project.chapters.filter(c => c.status === 'complete').length;
   const bookWords = project.chapters.reduce((n, c) => n + novelWordCount(c.text), 0);
+  const outlineCurrent = outlineDraft ?? outlineSettings(project);
+  const bookCurrent = bookDraft ?? bookSettings(project);
   return <div className="novel-page novel-workspace">
     <header className="novel-workspace-head"><button className="novel-back" onClick={() => { if (canLeaveEditor()) navigate('/novels'); }}><ArrowLeft size={16}/> Shelf</button><span className="novel-head-divider"/><div className="novel-head-title"><span className="novel-overline">MANUSCRIPT / {project.genre || 'UNTITLED GENRE'}</span><h1>{project.title}</h1></div><div className="novel-head-stats"><strong>{formatWords(bookWords)}</strong><small>WORDS</small></div><button className="novel-icon-button" title="Delete manuscript" aria-label="Delete manuscript" onClick={() => { if (canLeaveEditor()) void removeBook(); }}><Trash2 size={17}/></button></header>
     <nav className="novel-tabs" aria-label="Novel workflow">{([['source','01','Source'],['outline','02','Outline'],['write','03','Write'],['book','04','Book & export']] as const).map(([id,n,label]) => <button key={id} className={tab === id ? 'is-active' : ''} onClick={() => { if (canLeaveEditor()) setTab(id); }}><span>{n}</span>{label}{id === 'source' && sourceDone && <Check size={13}/>}</button>)}</nav>
@@ -355,16 +440,17 @@ export function NovelStudio() {
       <div className="novel-source-stack">{project.sources.map(source => <div key={source.chatId} className="novel-source-row"><span className="novel-source-kind">{source.kind}</span><strong>{source.title}</strong><small>{source.cursor} / {source.total} messages read</small><div className="novel-progress-track"><i style={{width:`${source.total ? source.cursor/source.total*100 : 100}%`}}/></div></div>)}<div className="novel-canon-card"><span className="novel-overline">CONTINUITY FILE</span><p>{project.sourceCanon || 'As the source is read, this space will hold its cast, choices, world, and unresolved threads.'}</p></div></div>
     </section>}
 
-    {tab === 'outline' && <section className="novel-panel novel-outline-stage"><div className="novel-section-head"><div><span className="novel-overline">THE SHAPE OF THE BOOK</span><h2>Chapter architecture</h2><p>Every chapter needs a change, a reason to exist, and a path into the next.</p></div><button className="novel-primary" disabled={!!busy || !sourceDone || project.chapters.some(c => c.text.trim()) || project.chapters.length >= project.chapterCount} onClick={() => void plan()}><Sparkles size={16}/>{project.chapters.length >= project.chapterCount ? 'Outline ready' : project.chapters.length ? `Continue outline (${project.chapters.length}/${project.chapterCount})` : 'Build outline'}</button></div>
+    {tab === 'outline' && <section className="novel-panel novel-outline-stage"><div className="novel-section-head"><div><span className="novel-overline">THE SHAPE OF THE BOOK</span><h2>Chapter architecture</h2><p>Every chapter needs a change, a reason to exist, and a path into the next.</p></div>{project.chapters.length >= project.chapterCount ? <span className="novel-ready-badge"><Check size={15}/> Outline ready</span> : <button className="novel-primary" disabled={!!busy || !sourceDone || outlineDirty || project.chapters.some(c => c.text.trim())} onClick={() => void plan()}><Sparkles size={16}/>{project.chapters.length ? `Continue outline (${project.chapters.length}/${project.chapterCount})` : 'Build outline'}</button>}</div>
       {!sourceDone && <p className="novel-callout">Finish reading the selected conversations before outlining the whole book.</p>}
-      <div className="novel-outline-options novel-form-grid">
-        <label>Chapters planned<input type="number" min="1" max="40" disabled={!!project.chapters.length} value={project.chapterCount} onChange={e => setProject({...project,chapterCount:Number(e.target.value)})} onBlur={() => void updateProject({chapterCount:project.chapterCount})}/></label>
-        <label>Words per chapter<input type="number" min="500" max="5000" step="100" value={project.wordsPerChapter} onChange={e => setProject({...project,wordsPerChapter:Number(e.target.value)})} onBlur={() => void updateProject({wordsPerChapter:project.wordsPerChapter})}/></label>
-        <label className="novel-span-2">Story direction<textarea rows={2} value={project.instructions} onChange={e => setProject({...project,instructions:e.target.value})} onBlur={() => void updateProject({instructions:project.instructions})}/></label>
-        <label className="novel-span-2">Prose style<textarea rows={2} value={project.styleGuide} onChange={e => setProject({...project,styleGuide:e.target.value})} onBlur={() => void updateProject({styleGuide:project.styleGuide})}/></label>
+      <div className="novel-outline-workspace"><div className="novel-outline-options novel-form-grid">
+        <label>Chapters planned<input type="number" min="1" max="40" disabled={!!project.chapters.length} value={outlineCurrent.chapterCount} onChange={e => setOutlineDraft({...outlineCurrent,chapterCount:Number(e.target.value)})}/></label>
+        <label>Words per chapter<input type="number" min="500" max="5000" step="100" value={outlineCurrent.wordsPerChapter} onChange={e => setOutlineDraft({...outlineCurrent,wordsPerChapter:Number(e.target.value)})}/></label>
+        <label className="novel-span-2">Story direction<textarea rows={2} value={outlineCurrent.instructions} onChange={e => setOutlineDraft({...outlineCurrent,instructions:e.target.value})}/></label>
+        <label className="novel-span-2">Prose style<textarea rows={2} value={outlineCurrent.styleGuide} onChange={e => setOutlineDraft({...outlineCurrent,styleGuide:e.target.value})}/></label>
+        <div className="novel-outline-save novel-span-2"><span>{outlineDirty ? 'Unsaved settings' : 'Settings saved'}</span><button className="novel-secondary" disabled={!outlineDirty || !!busy} onClick={() => void saveOutlineSettings()}>Save settings <Check size={14}/></button></div>
       </div>
-      <div className="novel-outline-list">{project.chapters.map(c => <ChapterOutline key={c.id} chapter={c} disabled={!!busy || !!c.text.trim()} onSave={patch => void saveChapter(patch,c.number)} onOpen={() => { setSelectedChapter(c.number); setTab('write'); }}/>)}</div>
-      {!project.chapters.length && <div className="novel-empty"><FileText size={25}/><strong>The chapters will appear here.</strong><p>Choose the number of chapters and the direction of the story in your manuscript settings.</p></div>}
+      <div className="novel-outline-list">{project.chapters.map(c => <ChapterOutline key={c.id} chapter={c} disabled={!!busy || !!c.text.trim()} onSave={patch => void saveChapter(patch,c.number)} onOpen={() => { if (canLeaveEditor()) { setSelectedChapter(c.number); setTab('write'); } }}/>)}</div>
+      {!project.chapters.length && <div className="novel-empty"><FileText size={25}/><strong>The chapters will appear here.</strong><p>Choose the number of chapters and the direction of the story in your manuscript settings.</p></div>}</div>
     </section>}
 
     {tab === 'write' && <section className="novel-writing-layout"><aside className="novel-spine"><div className="novel-spine-head"><span className="novel-overline">CHAPTERS</span><span>{complete}/{project.chapterCount}</span></div>{project.chapters.map(c => <button key={c.id} className={`novel-spine-row${selectedChapter === c.number ? ' is-active' : ''}`} onClick={() => { if (canLeaveEditor()) setSelectedChapter(c.number); }}><span>{String(c.number).padStart(2,'0')}</span><strong>{c.title}</strong><small>{c.status === 'complete' ? <Check size={13}/> : novelWordCount(c.text) ? formatWords(novelWordCount(c.text)) : ''}</small></button>)}<div className="novel-spine-footer"><span>{formatWords(bookWords)} words</span><span>{complete} completed</span></div></aside>
@@ -376,7 +462,20 @@ export function NovelStudio() {
       </> : <div className="novel-empty"><PenLine size={24}/><strong>Outline your chapters first.</strong><button className="novel-secondary" onClick={() => setTab('outline')}>Open outline</button></div>}</div>
     </section>}
 
-    {tab === 'book' && <section className="novel-panel novel-book-stage"><div className="novel-section-head"><div><span className="novel-overline">THE FINISHED OBJECT</span><h2>Make it a book.</h2><p>Choose a cover and set the page. These settings follow the manuscript into every format.</p></div></div><div className="novel-design-grid"><div className="novel-cover-design"><div className="novel-cover-preview">{project.cover ? <img src={`/api/novels/${project.id}/cover?v=${project.cover.updatedAt}`} alt="Book cover"/> : <div className="novel-cover-placeholder"><span>REVERIE ORIGINAL</span><strong>{project.title}</strong><em>{project.author}</em></div>}</div><div className="novel-cover-presets" aria-label="Cover designs">{coverPresets.map(preset => <button key={preset.name} type="button" disabled={!!busy} className="novel-cover-preset" onClick={() => void chooseCoverPreset(preset)} aria-label={`Use ${preset.name} cover`}><span style={{background:preset.background,color:preset.ink,borderColor:preset.accent}}><i style={{borderColor:preset.accent}}/><strong>Aa</strong></span><small>{preset.name}</small></button>)}</div><label className="novel-secondary novel-upload"><ImagePlus size={16}/> {project.cover ? 'Replace cover' : 'Choose cover'}<input type="file" accept="image/png,image/jpeg" onChange={e => { const file=e.target.files?.[0]; if (file) void uploadCover(file); e.target.value=''; }}/></label><small>PNG or JPEG · portrait works best · up to 8 MB</small></div><div className="novel-design-settings"><div className="novel-form-grid"><label>Title<input value={project.title} onChange={e => setProject({...project,title:e.target.value})} onBlur={() => void updateProject({title:project.title})}/></label><label>Author<input value={project.author} onChange={e => setProject({...project,author:e.target.value})} onBlur={() => void updateProject({author:project.author})}/></label><label className="novel-span-2">Subtitle<input value={project.subtitle} onChange={e => setProject({...project,subtitle:e.target.value})} onBlur={() => void updateProject({subtitle:project.subtitle})}/></label></div><div className="novel-typography"><span className="novel-overline">TYPE & PAGE</span><TypographyEditor value={project.typography} onChange={typography => void updateProject({typography})}/></div><details className="novel-model-details"><summary>Writing model <span>{project.model || (settings?.textConnection.provider === 'openrouter' ? settings.textConnection.model : 'Choose OpenRouter model')}</span></summary><ModelPicker provider="openrouter" kind="text" value={project.model} onChange={model => void updateProject({model})}/></details></div></div><div className="novel-export"><div><span className="novel-overline">TAKE THE STORY WITH YOU</span><h3>{formatWords(bookWords)} words ready to travel.</h3><p>Export the current manuscript, including your edits and cover.</p></div><div>{(['pdf','epub','docx'] as const).map(format => <button key={format} className="novel-export-button" disabled={!!busy || !bookWords || docDirty} onClick={() => void exportBook(format)}><Download size={16}/><strong>{format.toUpperCase()}</strong><ArrowRight size={15}/></button>)}</div></div>
+    {tab === 'book' && <section className="novel-panel novel-book-stage">
+      <div className="novel-section-head novel-book-head"><div><span className="novel-overline">THE FINISHED OBJECT</span><h2>Make it a book.</h2><p>Choose a cover and set the page. These settings follow the manuscript into every format.</p></div><div className="novel-design-save"><span>{bookDirty ? 'Unsaved design changes' : 'Design saved'}</span><button className="novel-secondary" disabled={!bookDirty || !!busy} onClick={() => void saveBookSettings()}>Save design <Check size={14}/></button></div></div>
+      <div className="novel-design-grid">
+        <div className="novel-cover-design">
+          <div className="novel-cover-preview">{project.cover ? <img src={`/api/novels/${project.id}/cover?v=${project.cover.updatedAt}`} alt="Book cover"/> : <div className="novel-cover-placeholder"><span>REVERIE ORIGINAL</span><strong>{bookCurrent.title}</strong><em>{bookCurrent.author}</em></div>}</div>
+          <div className="novel-cover-controls"><div className="novel-cover-presets" aria-label="Cover designs">{coverPresets.map(preset => <button key={preset.name} type="button" disabled={!!busy || bookDirty} className="novel-cover-preset" onClick={() => void chooseCoverPreset(preset)} aria-label={`Use ${preset.name} cover`}><span style={{background:preset.background,color:preset.ink,borderColor:preset.accent}}><i style={{borderColor:preset.accent}}/><strong>Aa</strong></span><small>{preset.name}</small></button>)}</div><label className={`novel-secondary novel-upload${bookDirty ? ' is-disabled' : ''}`}><ImagePlus size={16}/> {project.cover ? 'Replace cover' : 'Choose cover'}<input type="file" accept="image/png,image/jpeg" disabled={!!busy || bookDirty} onChange={e => { const file=e.target.files?.[0]; if (file) void uploadCover(file); e.target.value=''; }}/></label><small>PNG or JPEG | portrait works best | up to 8 MB</small></div>
+        </div>
+        <div className="novel-design-settings">
+          <div className="novel-form-grid"><label>Title<input value={bookCurrent.title} onChange={e => setBookDraft({...bookCurrent,title:e.target.value})}/></label><label>Author<input value={bookCurrent.author} onChange={e => setBookDraft({...bookCurrent,author:e.target.value})}/></label><label className="novel-span-2">Subtitle<input value={bookCurrent.subtitle} onChange={e => setBookDraft({...bookCurrent,subtitle:e.target.value})}/></label></div>
+          <div className="novel-typography"><span className="novel-overline">TYPE & PAGE</span><TypographyEditor value={bookCurrent.typography} onChange={typography => setBookDraft({...bookCurrent,typography})}/></div>
+          <details className="novel-model-details"><summary>Writing model <span>{bookCurrent.model || (settings?.textConnection.provider === 'openrouter' ? settings.textConnection.model : 'Choose OpenRouter model')}</span></summary><ModelPicker provider="openrouter" kind="text" value={bookCurrent.model} onChange={model => setBookDraft({...bookCurrent,model})}/></details>
+        </div>
+      </div>
+      <div className="novel-export"><div><span className="novel-overline">TAKE THE STORY WITH YOU</span><h3>{formatWords(bookWords)} words ready to travel.</h3><p>Export the current manuscript, including your edits and cover.</p></div><div>{(['pdf','epub','docx'] as const).map(format => <button key={format} className="novel-export-button" disabled={!!busy || !bookWords || docDirty || bookDirty} onClick={() => void exportBook(format)}><Download size={16}/><strong>{format.toUpperCase()}</strong><ArrowRight size={15}/></button>)}</div></div>
       <div className="novel-document-section"><div className="novel-section-head"><div><span className="novel-overline">DOCUMENT EDITOR</span><h2>Set every page.</h2><p>Refine chapter typography, emphasis, headings, lists and quotation. Save the document before exporting.</p></div><label className="novel-doc-select">Chapter<select value={docChapterNumber} disabled={docDirty} onChange={e => setDocChapterNumber(Number(e.target.value))}>{project.chapters.map(c => <option key={c.id} value={c.number}>{String(c.number).padStart(2,'0')} / {c.title}</option>)}</select></label></div>{project.chapters.find(c => c.number === docChapterNumber) ? <NovelDocumentEditor key={project.chapters.find(c => c.number === docChapterNumber)!.id} chapter={project.chapters.find(c => c.number === docChapterNumber)!} busy={!!busy} onDirtyChange={setDocDirty} onSave={saveDocument}/> : <div className="novel-empty">Build an outline to open the document editor.</div>}</div>
     </section>}
   </div>;

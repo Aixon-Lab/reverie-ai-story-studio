@@ -22,7 +22,9 @@ import {
   type BrainNodeDetail, type BrainRecallHit, type BrainSummary, type ModelLimits,
 } from '../api';
 import { BrainJobProgress } from '../components/BrainJobProgress';
-import { PsycheColumns } from '../components/PsycheColumns';
+import {
+  EmotionArc, GoalBars, KindBars, PeopleMatrix, PolarityBar, TemperamentRadar, TraitTable, VitalsStrip, type TraitRow,
+} from '../components/PsycheViz';
 import { IconAi } from '../components/Icons';
 import { GlobeLoader } from '../components/GlobeLoader';
 import { useApp } from '../store';
@@ -1018,44 +1020,12 @@ function CadencePanel({
  * Two rules, both borrowed from the prompt composer: describe *behaviour* rather
  * than diagnosis, and stay quiet when nothing is off baseline. A settled
  * character shows a single line; a character who has been through something
- * shows why, and what it is doing to them.
+ * shows why, and what it is doing to them. The gauges live in the vitals strip
+ * above; this card is the reading of them.
  */
 function ConditionPanel({ graph }: { graph: BrainGraph }) {
-  const p = graph.psyche;
-  if (!p) {
-    return (
-      <section className="panel mind-panel" tabIndex={0} aria-label="State of mind">
-        <h2 className="t-label">State of mind</h2>
-        <p className="t-caption">
-          Nothing yet — this mind was created before the psyche layer existed. It starts
-          living through what happens on the next consolidation pass.
-        </p>
-      </section>
-    );
-  }
-
-  const bar = (label: string, value: number, hint: string, invert = false) => {
-    const pct = Math.round(Math.max(0, Math.min(1, value)) * 100);
-    // Green when high is good, red when high is bad — the meaning of "full" is
-    // not the same for Growth as for Load.
-    const tone = invert
-      ? (pct > 66 ? 'bad' : pct > 33 ? 'warn' : 'good')
-      : (pct > 66 ? 'good' : pct > 33 ? 'warn' : 'bad');
-    return (
-      // Own class namespace: `mind-meter*` already belongs to the budget meters
-      // further up this file, and sharing it silently restyled those too.
-      <div className="psyche-meter" key={label} title={hint}>
-        <span className="psyche-meter-label">{label}</span>
-        <span className="psyche-meter-value">{pct}%</span>
-        <span className="psyche-meter-track">
-          <span className={`psyche-meter-fill is-${tone}`} style={{ width: `${pct}%` }} />
-        </span>
-      </div>
-    );
-  };
-
   return (
-    <section className="panel mind-panel" tabIndex={0} aria-label="State of mind">
+    <section className="panel mind-panel dash-state" tabIndex={0} aria-label="State of mind">
       <h2 className="t-label">State of mind</h2>
 
       {graph.condition.length > 0 ? (
@@ -1066,26 +1036,13 @@ function ConditionPanel({ graph }: { graph: BrainGraph }) {
         <p className="t-caption psyche-prose">Nothing that would show. They are, as far as any of this goes, all right.</p>
       )}
 
-      <div className="psyche-meters">
-        {bar('Carrying', p.load.level, 'Allostatic load — accumulated cost of everything so far', true)}
-        {bar('Body', 1 - (p.body.sleepDebt * 0.4 + p.body.pain * 0.4 + (1 - p.body.energy) * 0.2),
-          'What they physically have left to meet things with')}
-        {bar('Safety', p.body.safety, 'Recovery is gated on this — an unsafe character never comes down')}
-        {bar('Can name feelings', p.dynamics.granularity,
-          'Emotional granularity. Low means they feel "bad" rather than "ashamed"')}
-        {bar('Defences', p.defenseMaturity,
-          'How grown-up their coping is. Regresses under load, matures with use')}
-        {p.condition.growth.severity > 0.05
-          && bar('Growth', p.condition.growth.severity, 'Post-traumatic growth — earned, not given')}
-      </div>
-
       {graph.copingStyle && graph.copingStyle !== 'not enough history to say' && (
         <p className="t-caption psyche-prose">Under pressure they default to <b>{graph.copingStyle}</b>.</p>
       )}
 
       {graph.identity.selfConcept && (
         <>
-          <h3 className="sec-h" style={{ marginTop: 14 }}>Who they take themselves to be</h3>
+          <h3 className="sec-h" style={{ marginTop: 6 }}>Who they take themselves to be</h3>
           <p className="t-caption psyche-prose">{graph.identity.selfConcept}.</p>
         </>
       )}
@@ -1095,42 +1052,47 @@ function ConditionPanel({ graph }: { graph: BrainGraph }) {
 
       {graph.traumaStatus.length > 0 && (
         <>
-          <h3 className="sec-h" style={{ marginTop: 14 }}>What is still open</h3>
-          <ul className="mind-trauma-list">
-            {graph.traumaStatus.map((t) => (
-              <li key={t.nodeId}>
-                <b>{t.gist.slice(0, 70)}{t.gist.length > 70 ? '…' : ''}</b>
-                <span className={`mind-tag is-${t.pathway}`}>{t.pathway}</span>
-                <em>{t.status}</em>
-                <span className="t-caption">
-                  surfaced {t.intrusions}× · faced {t.faced} · pushed away {t.pushedAway}
-                </span>
-              </li>
-            ))}
-          </ul>
+          <h3 className="sec-h" style={{ marginTop: 6 }}>What is still open</h3>
+          <table className="viz-table viz-trauma">
+            <thead>
+              <tr><th>Memory</th><th>Pathway</th><th className="num">Surfaced</th><th>Faced · pushed away</th></tr>
+            </thead>
+            <tbody>
+              {graph.traumaStatus.map((t) => {
+                const total = Math.max(1, t.faced + t.pushedAway);
+                return (
+                  <tr key={t.nodeId}>
+                    <td>
+                      <b className="viz-trauma-gist" title={t.gist}>{t.gist}</b>
+                      <em className="t-caption">{t.status}</em>
+                    </td>
+                    <td><span className={`mind-tag is-${t.pathway}`}>{t.pathway}</span></td>
+                    <td className="num">{t.intrusions}×</td>
+                    <td>
+                      <span className="viz-split" title={`faced ${t.faced} · pushed away ${t.pushedAway}`}>
+                        <span className="viz-split-bar">
+                          <i className="is-faced" style={{ width: `${(t.faced / total) * 100}%` }} />
+                          <i className="is-pushed" style={{ width: `${(t.pushedAway / total) * 100}%` }} />
+                        </span>
+                        <span className="num">{t.faced} · {t.pushedAway}</span>
+                      </span>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
           <p className="t-caption psyche-prose">
             Facing it in safety integrates it; pushing it away makes it arrive harder next time.
             Neither outcome is set — it depends on what the story lets them do.
           </p>
         </>
       )}
-
-      {graph.bonds.filter((b) => b.ruptures > 0 || b.transferredFrom).length > 0 && (
-        <>
-          <h3 className="sec-h" style={{ marginTop: 14 }}>Where the relationships stand</h3>
-          <ul className="mind-condition">
-            {graph.bonds
-              .filter((b) => b.ruptures > 0 || b.transferredFrom)
-              .slice(0, 6)
-              .map((b) => <li key={b.key}>{b.description}</li>)}
-          </ul>
-        </>
-      )}
     </section>
   );
 }
 
-function PsycheView({
+export function PsycheView({
   graph, limits, onChange, busy, onUpdate, onWipe, onRebuildBaseline,
 }: {
   graph: BrainGraph;
@@ -1141,283 +1103,259 @@ function PsycheView({
   onWipe: () => void;
   onRebuildBaseline: () => void;
 }) {
+  const p = graph.psyche;
+  const traits: TraitRow[] = Object.keys(TRAIT_LABEL).map((axis) => ({
+    axis, lo: TRAIT_LABEL[axis][0], hi: TRAIT_LABEL[axis][1],
+    now: graph.traits[axis] ?? 0, base: graph.disposition[axis] ?? 0,
+  }));
+  const hasWant = !!(graph.intention || graph.steer || graph.forecast || graph.lastSurprise
+    || (graph.working && graph.working.length > 0));
+  const relationshipNotes = graph.bonds.filter((b) => b.ruptures > 0 || b.transferredFrom).slice(0, 6);
+
   return (
     <div className="mind-psyche">
-      <PsycheColumns>
-      <ConditionPanel graph={graph} />
+      <div className="mind-dash">
+        {p ? (
+          <VitalsStrip
+            lead={<MoodTile mood={graph.mood} />}
+            vitals={[
+              { label: 'Carrying', value: p.load.level, invert: true, hint: 'Allostatic load — accumulated cost of everything so far' },
+              { label: 'Body', value: 1 - (p.body.sleepDebt * 0.4 + p.body.pain * 0.4 + (1 - p.body.energy) * 0.2), hint: 'What they physically have left to meet things with' },
+              { label: 'Safety', value: p.body.safety, hint: 'Recovery is gated on this — an unsafe character never comes down' },
+              { label: 'Can name feelings', value: p.dynamics.granularity, hint: 'Emotional granularity. Low means they feel "bad" rather than "ashamed"' },
+              { label: 'Defences', value: p.defenseMaturity, hint: 'How grown-up their coping is. Regresses under load, matures with use' },
+              ...(p.condition.growth.severity > 0.05
+                ? [{ label: 'Growth', value: p.condition.growth.severity, neutral: true, hint: 'Post-traumatic growth — earned, not given' }] : []),
+            ]}
+          />
+        ) : (
+          <section className="panel mind-panel dash-wide" aria-label="State of mind">
+            <h2 className="t-label">State of mind</h2>
+            <p className="t-caption">
+              Nothing yet — this mind was created before the psyche layer existed. It starts
+              living through what happens on the next consolidation pass.
+            </p>
+          </section>
+        )}
 
-      {(graph.intention || graph.steer || graph.forecast || graph.lastSurprise
-        || (graph.working && graph.working.length > 0)) && (
-        <section className="panel mind-panel" tabIndex={0} aria-label="What they want in this scene">
-          <h2 className="t-label">What they want in this scene</h2>
-          {graph.intention ? (
-            <div className="mind-intention">
-              <div className="mind-intention-head">
-                <span className={`mind-tag mind-tag-${graph.intention.kind}`}>{graph.intention.kind}</span>
-                {graph.intention.target && <span className="t-caption">→ {graph.intention.target}</span>}
-                <span className="t-caption">{graph.intention.ttl} turn{graph.intention.ttl === 1 ? '' : 's'} left</span>
-              </div>
-              <p className="mind-intention-text">{graph.intention.text}</p>
-              <p className="t-caption">{graph.intention.rationale}</p>
-              <div className="mind-intention-progress" title="Progress, read off what happened — they do not get to declare this themselves">
-                <i style={{
-                  left: graph.intention.progress >= 0 ? '50%' : `${50 + graph.intention.progress * 50}%`,
-                  width: `${Math.abs(graph.intention.progress) * 50}%`,
-                  background: graph.intention.progress >= 0 ? 'var(--accent)' : 'var(--danger)',
-                }} />
-              </div>
-            </div>
-          ) : (
-            <p className="t-caption">No particular objective right now.</p>
-          )}
-          {graph.forecast && (
-            <div className="mind-forecast">
-              <p className="field-label" style={{ marginTop: 12 }}>What they are counting on</p>
-              <p className="t-caption">
-                {graph.forecast.target
-                  ? <>They expect <b>{graph.forecast.target}</b> to {graph.forecast.stance >= 0 ? 'be on their side' : 'act against them'}</>
-                  : <>They expect their objective to {graph.forecast.progress >= 0 ? 'advance' : 'stall'}</>}
-                {' '}— {Math.round(graph.forecast.confidence * 100)}% sure. This is a real
-                prediction: the next consolidation scores it, and being wrong is what
-                makes something worth remembering.
-              </p>
-              {typeof graph.forecastAccuracy === 'number' && (
+        <section className="panel mind-panel dash-temperament" tabIndex={0} aria-label="Temperament">
+          <h2 className="t-label">Temperament</h2>
+          {graph.dispositionSource !== 'model' && (
+            <div className="mind-repair">
+              <TriangleAlert size={15} />
+              <div>
+                <b>
+                  {graph.dispositionSource === 'none'
+                    ? 'No baseline yet — every axis is sitting at dead zero.'
+                    : 'Baseline came from card keywords only.'}
+                </b>
                 <p className="t-caption">
-                  Calls like this have been right <b>{Math.round(graph.forecastAccuracy * 100)}%</b> of
-                  the time, over {graph.forecastsTested} tested.
+                  {graph.dispositionSource === 'none'
+                    ? 'This character has no temperament to feel or drift from, so appraisal falls back to neutral. Build it from the card to fix this.'
+                    : 'The utility model was unreachable when this mind was created, so only the keyword reader ran. Rebuild for a proper read of the card.'}
                 </p>
-              )}
+                <button className="btn btn-primary btn-sm" disabled={!!busy} onClick={onRebuildBaseline}>
+                  <IconAi size={13} /> Build baseline from card
+                </button>
+              </div>
             </div>
           )}
-          {graph.lastSurprise && (
-            <p className="t-caption mind-steer">
-              Wrong-footed: {graph.lastSurprise.note}
-            </p>
+          <p className="t-caption">
+            The gray shape is who they were when this conversation began (read from the card); the bright one
+            is who they are now. What happens here moves them — never past their own limits, and deliberately
+            slowly: expect hundredths per pass, not visible lurches.
+          </p>
+          <div className="dash-temperament-body">
+            <TemperamentRadar traits={traits} />
+            <TraitTable traits={traits} />
+          </div>
+        </section>
+
+        {p && <ConditionPanel graph={graph} />}
+
+        {hasWant && (
+          <section className="panel mind-panel dash-half" tabIndex={0} aria-label="What they want in this scene">
+            <h2 className="t-label">What they want in this scene</h2>
+            {graph.intention ? (
+              <div className="mind-intention">
+                <div className="mind-intention-head">
+                  <span className={`mind-tag mind-tag-${graph.intention.kind}`}>{graph.intention.kind}</span>
+                  {graph.intention.target && <span className="t-caption">→ {graph.intention.target}</span>}
+                  <span className="t-caption">{graph.intention.ttl} turn{graph.intention.ttl === 1 ? '' : 's'} left</span>
+                </div>
+                <p className="mind-intention-text">{graph.intention.text}</p>
+                <p className="t-caption">{graph.intention.rationale}</p>
+                <div className="dash-progress" title="Progress, read off what happened — they do not get to declare this themselves">
+                  <span className="t-caption">Setback</span>
+                  <PolarityBar value={graph.intention.progress} label="Progress" />
+                  <span className="t-caption">Headway</span>
+                </div>
+              </div>
+            ) : (
+              <p className="t-caption">No particular objective right now.</p>
+            )}
+            {graph.forecast && (
+              <div className="dash-forecast">
+                <div className="dash-stat">
+                  <span className="dash-stat-value">{Math.round(graph.forecast.confidence * 100)}<small>%</small></span>
+                  <span className="dash-stat-label">sure of their call</span>
+                </div>
+                {typeof graph.forecastAccuracy === 'number' && (
+                  <div className="dash-stat">
+                    <span className="dash-stat-value">{Math.round(graph.forecastAccuracy * 100)}<small>%</small></span>
+                    <span className="dash-stat-label">right, over {graph.forecastsTested} tested</span>
+                  </div>
+                )}
+                <p className="t-caption">
+                  <b>What they are counting on:</b>{' '}
+                  {graph.forecast.target
+                    ? <>they expect <b>{graph.forecast.target}</b> to {graph.forecast.stance >= 0 ? 'be on their side' : 'act against them'}.</>
+                    : <>they expect their objective to {graph.forecast.progress >= 0 ? 'advance' : 'stall'}.</>}
+                  {' '}This is a real prediction: the next consolidation scores it, and being wrong is what makes
+                  something worth remembering.
+                </p>
+              </div>
+            )}
+            {graph.lastSurprise && <p className="t-caption mind-steer">Wrong-footed: {graph.lastSurprise.note}</p>}
+            {graph.steer && (
+              <p className="t-caption mind-steer">
+                Steered: {graph.steer.text}
+                {graph.steer.prefer ? ` · leaning ${graph.steer.prefer}` : ''}
+                {' '}({graph.steer.ttl} turn{graph.steer.ttl === 1 ? '' : 's'} left)
+              </p>
+            )}
+            {graph.working && graph.working.length > 0 && (
+              <>
+                <p className="field-label" style={{ marginTop: 6 }}>Holding in mind</p>
+                <ul className="mind-bullets">
+                  {graph.working.map((s) => <li key={s.id}>{s.gist}</li>)}
+                </ul>
+              </>
+            )}
+          </section>
+        )}
+
+        <section className={`panel mind-panel ${hasWant ? 'dash-half' : 'dash-wide'}`} tabIndex={0} aria-label="Working self">
+          <h2 className="t-label">Working self</h2>
+          <p className="t-caption">Active goals gate what they notice and what comes back to them.</p>
+          {graph.workingSelf.goals.filter((g) => g.status === 'active').length === 0 && (
+            <p className="t-caption">No active goals recorded yet.</p>
           )}
-          {graph.steer && (
-            <p className="t-caption mind-steer">
-              Steered: {graph.steer.text}
-              {graph.steer.prefer ? ` · leaning ${graph.steer.prefer}` : ''}
-              {' '}({graph.steer.ttl} turn{graph.steer.ttl === 1 ? '' : 's'} left)
-            </p>
-          )}
-          {graph.working && graph.working.length > 0 && (
+          <GoalBars goals={graph.workingSelf.goals} />
+          {graph.workingSelf.selfImages.length > 0 && (
             <>
-              <p className="field-label" style={{ marginTop: 12 }}>Holding in mind</p>
+              <p className="field-label" style={{ marginTop: 6 }}>Self-image</p>
               <ul className="mind-bullets">
-                {graph.working.map((s) => <li key={s.id}>{s.gist}</li>)}
+                {graph.workingSelf.selfImages.map((s, i) => <li key={i}>{s}</li>)}
+              </ul>
+            </>
+          )}
+          {graph.workingSelf.concerns.length > 0 && (
+            <>
+              <p className="field-label" style={{ marginTop: 6 }}>Always on their mind</p>
+              <div className="mind-chips">{graph.workingSelf.concerns.map((c) => <span key={c} className="chip chip-static">{c}</span>)}</div>
+            </>
+          )}
+        </section>
+
+        <section className="panel mind-panel dash-wide" tabIndex={0} aria-label="People">
+          <h2 className="t-label"><Users size={14} /> People <span className="t-caption">· {graph.people.length} known</span></h2>
+          <PeopleMatrix people={graph.people} bonds={graph.bonds} />
+          {relationshipNotes.length > 0 && (
+            <>
+              <h3 className="sec-h" style={{ marginTop: 6 }}>Where the relationships stand</h3>
+              <ul className="mind-condition dash-notes">
+                {relationshipNotes.map((b) => <li key={b.key}>{b.description}</li>)}
               </ul>
             </>
           )}
         </section>
-      )}
 
-      <section className="panel mind-panel" tabIndex={0} aria-label="Temperament">
-        <h2 className="t-label">Temperament</h2>
-        {graph.dispositionSource !== 'model' && (
-          <div className="mind-repair">
-            <TriangleAlert size={15} />
-            <div>
-              <b>
-                {graph.dispositionSource === 'none'
-                  ? 'No baseline yet — every axis is sitting at dead zero.'
-                  : 'Baseline came from card keywords only.'}
-              </b>
+        <section className="panel mind-panel dash-wide dash-settings" aria-label="How memory behaves">
+          <h2 className="t-label">How memory behaves</h2>
+          <p className="t-caption">These settings apply to this character in this conversation only.</p>
+          <div className="dash-settings-grid">
+            <BudgetPanel graph={graph} limits={limits} onChange={onChange} />
+
+            <div className="dash-settings-col">
+              <label className="mind-slider">
+                <span>Consolidate every <b>{graph.config.updateEveryMessages}</b> messages</span>
+                <input
+                  type="range" min={1} max={40}
+                  value={graph.config.updateEveryMessages}
+                  onChange={(e) => onChange({ updateEveryMessages: Number(e.target.value) })}
+                />
+              </label>
               <p className="t-caption">
-                {graph.dispositionSource === 'none'
-                  ? 'This character has no temperament to feel or drift from, so appraisal falls back to neutral. Build it from the card to fix this.'
-                  : 'The utility model was unreachable when this mind was created, so only the keyword reader ran. Rebuild for a proper read of the card.'}
+                Memory forms offline, in batches — like sleep. Lower is more responsive and costs more model calls.
               </p>
-              <button
-                className="btn btn-primary btn-sm"
-                disabled={!!busy}
-                onClick={onRebuildBaseline}
-              >
-                <IconAi size={13} /> Build baseline from card
-              </button>
+              <p className="field-label" style={{ marginTop: 8 }}>Run a pass now</p>
+              <div className="mind-run">
+                <button className="btn btn-secondary btn-sm" disabled={!!busy} onClick={() => onUpdate(false)}>
+                  {busy ? <><GlobeLoader size={13} /> {busy}</> : 'Consolidate new messages'}
+                </button>
+                <button className="btn btn-ghost btn-sm" disabled={!!busy} onClick={() => onUpdate(true)} title="Re-read this conversation from the very start">
+                  Re-read all
+                </button>
+              </div>
+              <dl className="dash-run-stats">
+                <div><dt>Last pass</dt><dd>{graph.stats.lastUpdateAt ? new Date(graph.stats.lastUpdateAt).toLocaleString() : 'never'}</dd></div>
+                <div><dt>Passes</dt><dd>{graph.stats.updates}</dd></div>
+                <div><dt>Formed</dt><dd>{graph.stats.totalEncoded}</dd></div>
+                <div><dt>Lost</dt><dd>{graph.stats.totalPruned}</dd></div>
+                <div><dt>Recalls</dt><dd>{graph.stats.totalRecalls}</dd></div>
+              </dl>
+            </div>
+
+            <div className="dash-settings-col">
+              <div className="mind-switches">
+                {([
+                  ['enabled', 'Memory active', 'Turn off and this character behaves in this chat as they did before they had a brain.'],
+                  ['autoUpdate', 'Consolidate automatically', 'Run a pass in the background as this conversation grows.'],
+                  ['traumaEnabled', 'Allow trauma encoding', 'Extreme, uncontrollable events form a separate sensory trace that resists forgetting.'],
+                  ['intrusionsEnabled', 'Allow intrusions', 'Traumatic traces can surface unbidden when something in the scene matches them.'],
+                ] as [keyof BrainGraph['config'], string, string][]).map(([key, label, hint]) => (
+                  <label key={String(key)} className="mind-switch" title={hint}>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(graph.config[key])}
+                      onChange={(e) => onChange({ [key]: e.target.checked })}
+                    />
+                    <span>
+                      <b>{label}</b>
+                      <em>{hint}</em>
+                    </span>
+                  </label>
+                ))}
+              </div>
+              <div className="btn-row" style={{ marginTop: 10 }}>
+                <button className="btn btn-ghost btn-sm mind-danger" onClick={onWipe}>
+                  <Trash2 size={13} /> Erase this mind
+                </button>
+              </div>
             </div>
           </div>
-        )}
-        <p className="t-caption">
-          The small mark is who they were when this conversation began (read from the card). The dot is
-          who they are now. What happens here moves them — but never past their own limits, and
-          deliberately slowly: expect hundredths per pass, not visible lurches.
-        </p>
-        <div className="mind-traits">
-          {Object.keys(TRAIT_LABEL).map((axis) => {
-            const now = graph.traits[axis] ?? 0;
-            const base = graph.disposition[axis] ?? 0;
-            const [lo, hi] = TRAIT_LABEL[axis];
-            const drift = now - base;
-            return (
-              <div key={axis} className="mind-trait">
-                <div className="mind-trait-top">
-                  <span>{lo}</span>
-                  <b>
-                    {axis}
-                    <span className="mind-trait-num">
-                      {now >= 0 ? '+' : ''}{now.toFixed(3)}
-                      {Math.abs(drift) > 0.0005 && (
-                        <em>{drift > 0 ? ' ▲' : ' ▼'}{Math.abs(drift).toFixed(3)}</em>
-                      )}
-                    </span>
-                  </b>
-                  <span>{hi}</span>
-                </div>
-                <div className="mind-trait-track">
-                  <i className="mind-trait-mid" />
-                  <i className="mind-trait-anchor" style={{ left: `${((base + 1) / 2) * 100}%` }} title={`Card disposition ${base.toFixed(2)}`} />
-                  <i
-                    className="mind-trait-now"
-                    style={{ left: `${((now + 1) / 2) * 100}%` }}
-                    data-drift={Math.abs(drift) > 0.08 ? (drift > 0 ? 'up' : 'down') : undefined}
-                    title={`Now ${now.toFixed(2)}`}
-                  />
-                </div>
-                {Math.abs(drift) > 0.08 && (
-                  <span className="mind-trait-drift">
-                    {drift > 0 ? '↑' : '↓'} {Math.abs(drift).toFixed(2)} from what happened here
-                  </span>
-                )}
-              </div>
-            );
-          })}
-        </div>
-      </section>
-
-      <section className="panel mind-panel" tabIndex={0} aria-label="Working self">
-        <h2 className="t-label">Working self</h2>
-        <p className="t-caption">Active goals gate what they notice and what comes back to them.</p>
-        {graph.workingSelf.goals.filter((g) => g.status === 'active').length === 0 && (
-          <p className="t-caption">No active goals recorded yet.</p>
-        )}
-        <ul className="mind-goals">
-          {graph.workingSelf.goals.map((g) => (
-            <li key={g.id} data-status={g.status}>
-              <i style={{ width: `${g.priority * 100}%` }} />
-              <span>{g.text}</span>
-              <em>{g.status}</em>
-            </li>
-          ))}
-        </ul>
-        {graph.workingSelf.selfImages.length > 0 && (
-          <>
-            <p className="field-label" style={{ marginTop: 12 }}>Self-image</p>
-            <ul className="mind-bullets">
-              {graph.workingSelf.selfImages.map((s, i) => <li key={i}>{s}</li>)}
-            </ul>
-          </>
-        )}
-        {graph.workingSelf.concerns.length > 0 && (
-          <>
-            <p className="field-label" style={{ marginTop: 12 }}>Always on their mind</p>
-            <p className="t-caption">{graph.workingSelf.concerns.join(' · ')}</p>
-          </>
-        )}
-      </section>
-
-      <section className="panel mind-panel" tabIndex={0} aria-label="People">
-        <h2 className="t-label"><Users size={14} /> People</h2>
-        {graph.people.length === 0 && <p className="t-caption">They have not formed a view of anyone yet.</p>}
-        <div className="mind-people">
-          {graph.people
-            .slice()
-            .sort((a, b) => b.interactions - a.interactions)
-            .map((p) => (
-              <div key={p.key} className="mind-person">
-                <div className="mind-person-head">
-                  <b>{p.displayName}</b>
-                  <span className="t-caption">{p.interactions} shared moments</span>
-                </div>
-                <div className="mind-person-axes">
-                  {([
-                    ['trust', p.trust], ['affection', p.affection], ['respect', p.respect],
-                    ['fear', p.fear], ['resentment', p.resentment],
-                  ] as [string, number][]).map(([label, v]) => (
-                    <div key={label} className="mind-axis" title={`${label} ${v.toFixed(2)}`}>
-                      <span>{label}</span>
-                      <div className="mind-axis-track">
-                        <i
-                          style={{
-                            left: v >= 0 ? '50%' : `${50 + v * 50}%`,
-                            width: `${Math.abs(v) * 50}%`,
-                            background: v >= 0 ? 'var(--accent)' : 'var(--danger)',
-                          }}
-                        />
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            ))}
-        </div>
-      </section>
-
-      <section className="panel mind-panel" tabIndex={0} aria-label="How memory behaves">
-        <h2 className="t-label">How memory behaves</h2>
-        <p className="t-caption">These settings apply to this character in this conversation only.</p>
-        <BudgetPanel graph={graph} limits={limits} onChange={onChange} />
-
-        <label className="mind-slider">
-          <span>Consolidate every <b>{graph.config.updateEveryMessages}</b> messages</span>
-          <input
-            type="range" min={1} max={40}
-            value={graph.config.updateEveryMessages}
-            onChange={(e) => onChange({ updateEveryMessages: Number(e.target.value) })}
-          />
-        </label>
-        <p className="t-caption">
-          Memory forms offline, in batches — like sleep. Lower is more responsive and costs more model calls.
-        </p>
-
-        <div className="mind-switches">
-          {([
-            ['enabled', 'Memory active', 'Turn off and this character behaves in this chat as they did before they had a brain.'],
-            ['autoUpdate', 'Consolidate automatically', 'Run a pass in the background as this conversation grows.'],
-            ['traumaEnabled', 'Allow trauma encoding', 'Extreme, uncontrollable events form a separate sensory trace that resists forgetting.'],
-            ['intrusionsEnabled', 'Allow intrusions', 'Traumatic traces can surface unbidden when something in the scene matches them.'],
-          ] as [keyof BrainGraph['config'], string, string][]).map(([key, label, hint]) => (
-            <label key={String(key)} className="mind-switch" title={hint}>
-              <input
-                type="checkbox"
-                checked={Boolean(graph.config[key])}
-                onChange={(e) => onChange({ [key]: e.target.checked })}
-              />
-              <span>
-                <b>{label}</b>
-                <em>{hint}</em>
-              </span>
-            </label>
-          ))}
-        </div>
-
-        <p className="field-label" style={{ marginTop: 14 }}>Run a pass now</p>
-        <div className="mind-run">
-          <button className="btn btn-secondary btn-sm" disabled={!!busy} onClick={() => onUpdate(false)}>
-            {busy ? <><GlobeLoader size={13} /> {busy}</> : 'Consolidate new messages'}
-          </button>
-          <button className="btn btn-ghost btn-sm" disabled={!!busy} onClick={() => onUpdate(true)} title="Re-read this conversation from the very start">
-            Re-read all
-          </button>
-        </div>
-        <p className="t-caption">
-          Last pass: {graph.stats.lastUpdateAt ? new Date(graph.stats.lastUpdateAt).toLocaleString() : 'never'} ·
-          {' '}{graph.stats.updates} total · {graph.stats.totalEncoded} formed · {graph.stats.totalPruned} lost ·
-          {' '}{graph.stats.totalRecalls} recalls
-        </p>
-
-        <div className="btn-row" style={{ marginTop: 14 }}>
-          <button className="btn btn-ghost btn-sm mind-danger" onClick={onWipe}>
-            <Trash2 size={13} /> Erase this mind
-          </button>
-        </div>
-      </section>
-      </PsycheColumns>
+        </section>
+      </div>
     </div>
   );
 }
 
-function StoryView({
+/** The vitals strip's lead tile: mood is the one reading that is not a 0–100 gauge. */
+function MoodTile({ mood }: { mood: BrainGraph['mood'] }) {
+  return (
+    <div className="viz-vital viz-vital-mood" role="listitem"
+      title={`valence ${mood.valence.toFixed(2)} · arousal ${mood.arousal.toFixed(2)} · dominance ${mood.dominance.toFixed(2)}`}>
+      <span className="viz-vital-label">Mood</span>
+      <span className="viz-vital-value viz-vital-word-lg">{mood.label}</span>
+      <PolarityBar value={mood.valence} label="Valence" />
+      <span className="viz-vital-word">arousal {mood.arousal.toFixed(2)}</span>
+    </div>
+  );
+}
+
+
+export function StoryView({
   graph, idle, onSelect,
 }: {
   graph: BrainGraph;
@@ -1459,6 +1397,20 @@ function StoryView({
 
   return (
     <div className="mind-story">
+      <div className="mind-story-overview">
+        <section className="panel mind-panel" aria-label="Emotional arc">
+          <h2 className="t-label">Emotional arc</h2>
+          <p className="t-caption">
+            How every memory felt, in the order it was laid down. Bigger dots were more charged; faint ones
+            have slipped away. Hairlines mark where a chapter began.
+          </p>
+          <EmotionArc nodes={graph.nodes} chapters={graph.chapters} onSelect={onSelect} />
+        </section>
+        <section className="panel mind-panel" aria-label="What they remember">
+          <h2 className="t-label">What they remember</h2>
+          <KindBars nodes={graph.nodes} labels={KIND_LABEL} />
+        </section>
+      </div>
       {idle.length > 0 && (
         <section className="mind-idle-strip">
           <h2 className="t-label">Idle mind</h2>

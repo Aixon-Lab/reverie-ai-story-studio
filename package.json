@@ -10,7 +10,7 @@
     "build": "tsc -b && vite build",
     "start": "tsx server/index.ts",
     "test": "vitest run",
-    "eval:jev": "tsx scripts/jev-eval.ts",
+    "eval:decisions": "tsx scripts/decision-eval.ts",
     "typecheck": "tsc -b --noEmit"
   },
   "dependencies": {

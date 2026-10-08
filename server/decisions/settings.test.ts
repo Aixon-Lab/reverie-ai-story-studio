@@ -30,40 +30,40 @@ async function save(body: unknown) {
   return result;
 }
 
-describe('Jev settings persistence', () => {
+describe('Decision settings persistence', () => {
   it('defaults to disabled without opt-in or a write', async () => {
-    expect((await loadSettings()).jevEnabled).toBe(false);
+    expect((await loadSettings()).decisionsEnabled).toBe(false);
     expect(state.writes).toBe(0);
   });
 
   it.each([undefined, null, 'true', 1, {}, []])('normalizes malformed persisted opt-in (%j) to disabled', async value => {
-    state.settings = { jevEnabled: value };
-    expect((await loadSettings()).jevEnabled).toBe(false);
+    state.settings = { decisionsEnabled: value };
+    expect((await loadSettings()).decisionsEnabled).toBe(false);
     expect(state.writes).toBe(0);
   });
 
   it('persists explicit enable and disable without changing the reply model', async () => {
     state.settings = { textConnection: { provider: 'openai', model: 'synthetic-reply-model' } };
-    for (const jevEnabled of [true, false]) {
-      const result = await save({ jevEnabled });
+    for (const decisionsEnabled of [true, false]) {
+      const result = await save({ decisionsEnabled });
       expect(result.status).toBe(200);
-      expect((await loadSettings()).jevEnabled).toBe(jevEnabled);
+      expect((await loadSettings()).decisionsEnabled).toBe(decisionsEnabled);
       expect(state.settings.textConnection).toEqual({ provider: 'openai', model: 'synthetic-reply-model' });
     }
     expect(state.writes).toBe(2);
   });
 
-  it.each([null, 'true', 1, {}, []])('rejects nonboolean writes atomically (%j)', async jevEnabled => {
-    state.settings = { jevEnabled: true, activePersonaId: 'original' };
-    const result = await save({ jevEnabled, activePersonaId: 'replacement' });
+  it.each([null, 'true', 1, {}, []])('rejects nonboolean writes atomically (%j)', async decisionsEnabled => {
+    state.settings = { decisionsEnabled: true, activePersonaId: 'original' };
+    const result = await save({ decisionsEnabled, activePersonaId: 'replacement' });
     expect(result.status).toBe(400);
-    expect(state.settings).toEqual({ jevEnabled: true, activePersonaId: 'original' });
+    expect(state.settings).toEqual({ decisionsEnabled: true, activePersonaId: 'original' });
     expect(state.writes).toBe(0);
   });
 
   it('preserves the opt-in when unrelated settings are saved concurrently', async () => {
-    await Promise.all([save({ jevEnabled: true }), save({ activePersonaId: 'synthetic-persona' })]);
-    expect(state.settings.jevEnabled).toBe(true);
+    await Promise.all([save({ decisionsEnabled: true }), save({ activePersonaId: 'synthetic-persona' })]);
+    expect(state.settings.decisionsEnabled).toBe(true);
     expect(state.settings.activePersonaId).toBe('synthetic-persona');
     expect(state.writes).toBe(2);
   });

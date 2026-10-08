@@ -14,7 +14,7 @@ vi.mock('./retrieval/service', () => ({ archiveRetrieval: { retrieve: async (_id
 const state = vi.hoisted(() => ({ messages: [] as any[], preset: null as any, settings: null as any,
   card: null as any, captured: null as any, limit: 16000, recall: null as any }));
 const guidance = vi.hoisted(() => vi.fn());
-vi.mock('./jev/response', () => ({ jevResponseGuidance: guidance }));
+vi.mock('./decisions/response', () => ({ decisionResponseGuidance: guidance }));
 vi.mock('./storage', () => ({
   dirs: { context: '/synthetic', reasoning: '/synthetic' }, DATA_DIR: '/synthetic',
   readJson: async (_p: string, fallback: unknown) => fallback,
@@ -75,8 +75,8 @@ async function request(body: Record<string, unknown> = {}) {
 }
 
 describe('generation request integration', () => {
-  it.each([['a'], ['other'], ['a', 'other']])('passes only retained single-speaker recall to Jev: %j', async (...ids) => {
-    state.settings.jevEnabled = true;
+  it.each([['a'], ['other'], ['a', 'other']])('passes only retained single-speaker recall to the decision model: %j', async (...ids) => {
+    state.settings.decisionsEnabled = true;
     state.settings.brain.enabled = true;
     state.recall = { text: '[Aster perspective]\nAster distrusts sealed packages.\nThis is a fallible recollection.',
       dirty: [], perCharacter: ids.map(characterId => ({ characterId })) };

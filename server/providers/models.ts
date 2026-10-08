@@ -5,6 +5,7 @@ import { getSecret, DATA_DIR, readJson } from '../storage';
 import { IMAGE_CATALOG } from './image';
 import type { AppSettings } from '../../shared/types';
 import { zdrFetch } from './zdr';
+import { isDecisionOnlyModel } from './decisions';
 import { guessContextForModel } from './contextLimits';
 
 /** Reasoning-effort levels a model accepts, straight from the provider. */
@@ -320,7 +321,7 @@ export function openRouterSupportsKind(model: OpenRouterModelRaw, kind: ModelKin
   const output = model.architecture?.output_modalities
     ?? model.architecture?.modality?.split('->')[1]?.split('+');
   if (output?.length) return output.includes(kind);
-  return !/^typesafe\/jev(?:-|$)/i.test(model.id);
+  return !isDecisionOnlyModel(model.id);
 }
 
 async function fetchOpenRouter(apiKey: string, kind: ModelKind, q?: string): Promise<ModelInfo[]> {

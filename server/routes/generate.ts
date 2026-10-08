@@ -54,16 +54,18 @@ import { consolidateForChat } from './brain';
 import { runWithPurpose } from '../lib/sessionLog';
 import { estimateTokens } from '../../shared/engine/tokens';
 import { createSkillTagFilter, extractSkillTag } from '../../shared/skills';
-import { getJevStatus } from '../providers/jev';
-import { decideJevTurn, decideJevGenesis } from '../jev/workflows';
-import { jevResponseGuidance } from '../jev/response';
+import { getDecisionStatus } from '../providers/decisions';
+import { decideSpeaker, decideGenesisNeed } from '../decisions/workflows';
+import { decisionResponseGuidance } from '../decisions/response';
 import {
   chatSkillState, decisionFromTag, prepareSkillTurn, scoutSkills, type SkillTurn,
 } from '../skills/service';
 
 export const generate = Router();
 
-generate.get('/jev/status', (_req, res) => res.json(getJevStatus()));
+generate.get('/decisions/status', (_req, res) => res.json(getDecisionStatus()));
+// Old path, kept so an open tab from before the rename keeps polling.
+generate.get('/jev/status', (_req, res) => res.json(getDecisionStatus()));
 
 async function loadFormatting(settings: Awaited<ReturnType<typeof loadSettings>>) {
   const [instruct, context, sysprompt, reasoning] = await Promise.all([
@@ -280,7 +282,7 @@ generate.post('/generate', async (req, res) => {
     error: err instanceof Error ? err.message : 'Prompt build failed',
     ...(err instanceof ContextBudgetError ? { code: err.code, requiredTokens: err.requiredTokens, availableTokens: err.availableTokens } : {}),
   });
-  let jevGuidance = '';
+  let decisionGuidance = '';
   const buildInputFor = (brainText?: string, skills?: { block?: string; selector?: string }): BuildInput => ({
     preset,
     modelContext: modelLimit.contextTokens,
@@ -312,7 +314,7 @@ generate.post('/generate', async (req, res) => {
     brainContext: brainText,
     skillContext: skills?.block,
     skillSelector: skills?.selector,
-    jevGuidance,
+    decisionGuidance,
     wiSettings: {
       scanDepth: settings.wiSettings.depth,
       budgetPercent: settings.wiSettings.budgetPercent,
@@ -407,7 +409,7 @@ generate.post('/generate', async (req, res) => {
 
   // Appraise from this speaker's retained perspective, after recall and budget
   // allocation. Never hand the classifier raw brains or another character's mind.
-  if (settings.jevEnabled === true && !isNarrator && !isDraftTurn && mode !== 'swipe'
+  if (settings.decisionsEnabled === true && !isNarrator && !isDraftTurn && mode !== 'swipe'
     && (!generationType || generationType === 'normal')) {
     const pending = new AbortController();
     const disconnected = () => pending.abort();
@@ -415,14 +417,14 @@ generate.post('/generate', async (req, res) => {
     const ownRecall = brainBlock?.perCharacter.length === 1 && brainBlock.perCharacter[0].characterId === card.id
       ? plan.includedBrainText : undefined;
     try {
-      jevGuidance = await jevResponseGuidance(settings, card, history, { signal: pending.signal,
+      decisionGuidance = await decisionResponseGuidance(settings, card, history, { signal: pending.signal,
         perspective: ownRecall ? { characterId: card.id, text: ownRecall } : undefined,
         userDirection: typeof hint === 'string' ? hint : undefined });
     } finally { res.off('close', disconnected); }
     if (pending.signal.aborted || res.destroyed) return;
-    if (jevGuidance) {
+    if (decisionGuidance) {
       try { plan = buildPrompt(buildInputFor(brainBlock?.text)); }
-      catch { jevGuidance = ''; } // Preserve the already valid unguided prompt.
+      catch { decisionGuidance = ''; } // Preserve the already valid unguided prompt.
     }
   }
 
@@ -1580,7 +1582,7 @@ generate.post('/turn', async (req, res) => {
   const prompt = turnDirectorPrompt(turnInput);
 
   const conn = settings.utilityConnection ?? settings.textConnection;
-  let decision: TurnDirectorDecision | null = await decideJevTurn(settings, turnInput);
+  let decision: TurnDirectorDecision | null = await decideSpeaker(settings, turnInput);
   try {
     // Only AI-eligible names count as character picks (play-as is not a valid AI next)
     if (!decision) {
@@ -1632,8 +1634,8 @@ generate.post('/genesis/scan', async (req, res) => {
     if (!group) return res.status(400).json({ error: 'Genesis scan requires a group chat.' });
     if (!group.genesisEnabled) return res.json({ needed: false, hint: '' });
 
-    const jev = await decideJevGenesis(settings, { history, existingNames: memberCards.map(c => c.name) });
-    if (jev) return res.json(jev);
+    const fast = await decideGenesisNeed(settings, { history, existingNames: memberCards.map(c => c.name) });
+    if (fast) return res.json(fast);
 
     const conn = settings.utilityConnection ?? settings.textConnection;
     const p = genesisNeedScanPrompt({

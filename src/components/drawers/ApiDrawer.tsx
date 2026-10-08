@@ -221,7 +221,7 @@ export function ApiDrawer({ onClose }: { onClose: () => void }) {
           speaks next, proofreading. Leave both unset to run everything on your main model.
         </p>
 
-        <JevSettings />
+        <DecisionSettings />
 
         <BackgroundModel
           label="Utility model"
@@ -296,14 +296,14 @@ export function ApiDrawer({ onClose }: { onClose: () => void }) {
   );
 }
 
-/** One opt-in for finite decisions; the selected text model still writes replies. */
-export function JevSettings() {
+/** One opt-in for structured decisions (Clef); the selected text model still writes replies. */
+export function DecisionSettings() {
   const { settings, secretKeys, saveSettings } = useApp();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
-  const [status, setStatus] = useState<Awaited<ReturnType<typeof api.jevStatus>> | null>(null);
+  const [status, setStatus] = useState<Awaited<ReturnType<typeof api.decisionStatus>> | null>(null);
   const [statusError, setStatusError] = useState(false);
-  const enabled = settings?.jevEnabled === true;
+  const enabled = settings?.decisionsEnabled === true;
   const hasKey = secretKeys.includes('text.openrouter.apiKey');
 
   useEffect(() => {
@@ -316,7 +316,7 @@ export function JevSettings() {
     let timer: ReturnType<typeof setTimeout>;
     async function refresh() {
       try {
-        const next = await api.jevStatus();
+        const next = await api.decisionStatus();
         if (!disposed) { setStatus(next); setStatusError(false); }
       } catch {
         if (!disposed) setStatusError(true);
@@ -328,17 +328,20 @@ export function JevSettings() {
     return () => { disposed = true; clearTimeout(timer); };
   }, [enabled]);
 
-  async function update(next: boolean) {
+  async function update(patch: { decisionsEnabled?: boolean; decisionModel?: string }) {
     setSaving(true);
     setError('');
     try {
-      await saveSettings({ jevEnabled: next });
+      await saveSettings(patch);
     } catch {
-      setError('Could not save Jev settings. Please try again.');
+      setError('Could not save decision settings. Please try again.');
     } finally {
       setSaving(false);
     }
   }
+
+  const model = settings?.decisionModel === 'cloudflare/clef-flash' ? 'cloudflare/clef-flash' : 'cloudflare/clef';
+  const label = model === 'cloudflare/clef-flash' ? 'Clef Flash' : 'Clef';
 
   return (
     <div className="bg-model">
@@ -348,31 +351,53 @@ export function JevSettings() {
           role="switch"
           checked={enabled}
           disabled={saving || (!hasKey && !enabled)}
-          aria-describedby="jev-description jev-connection"
-          onChange={(e) => void update(e.target.checked)}
+          aria-describedby="decision-description decision-connection"
+          onChange={(e) => void update({ decisionsEnabled: e.target.checked })}
         />
         <span>
-          <b>Jev decision assistant</b>
-          <em id="jev-description">
-            Helps select speakers and skills, check Genesis, and guide character reactions using their own memories.
-            Your selected LLM still writes replies and memories.
+          <b>Clef decision assistant</b>
+          <em id="decision-description">
+            Cloudflare's open decision model makes the small calls a living scene needs: who speaks, how a
+            character leans, whether someone checks their phone, texts first, or ignores a post. It never writes
+            prose — your selected LLM still writes replies and memories.
           </em>
         </span>
       </label>
-      <p id="jev-connection" className="t-caption" style={{ marginTop: 8 }}>
+      {enabled && (
+        <div className="mind-chips" role="radiogroup" aria-label="Decision model" style={{ marginTop: 8 }}>
+          {([
+            ['cloudflare/clef', 'Clef', '27B — the careful default'],
+            ['cloudflare/clef-flash', 'Clef Flash', '9B — faster and cheaper'],
+          ] as const).map(([id, name, hint]) => (
+            <button
+              key={id}
+              type="button"
+              role="radio"
+              aria-checked={model === id}
+              className={`chip${model === id ? ' active' : ''}`}
+              title={hint}
+              disabled={saving}
+              onClick={() => void update({ decisionModel: id })}
+            >
+              {name}
+            </button>
+          ))}
+        </div>
+      )}
+      <p id="decision-connection" className="t-caption" style={{ marginTop: 8 }}>
         {hasKey
           ? 'Uses your saved OpenRouter API key, regardless of your reply model.'
-          : 'Select OpenRouter above and save its API key to enable Jev. You can then choose any reply model.'}
-        {' '}Zero data retention is required. Unavailable or uncertain decisions fall back automatically.
-        {' '}Jev requests have an input cost; savings depend on the conversation.
+          : 'Select OpenRouter above and save its API key to enable Clef. You can then choose any reply model.'}
+        {' '}Zero data retention is required: requests are pinned to the routes OpenRouter lists as ZDR, and nothing is
+        sent when none is verified. Unavailable or uncertain decisions fall back automatically.
       </p>
       {enabled && (
         <p className="t-caption" role="status" style={{ marginTop: 8 }}>
-          {statusError ? 'Jev status is temporarily unavailable.'
-            : !status ? 'Loading Jev status...'
-              : status.state === 'ready' ? 'Jev is available.'
-                : status.state === 'unavailable' ? 'Jev is unavailable; automatic fallback is active.'
-                  : 'Jev is enabled and waiting for a decision.'}
+          {statusError ? `${label} status is temporarily unavailable.`
+            : !status ? `Loading ${label} status...`
+              : status.state === 'ready' ? `${label} is available.`
+                : status.state === 'unavailable' ? `${label} is unavailable; automatic fallback is active.`
+                  : `${label} is enabled and waiting for a decision.`}
           {!statusError && status?.reason && <> {status.reason}</>}
           {!statusError && status && <>
             {' '}Since server start: {status.requests} requests, {status.failures} failures,
@@ -381,7 +406,7 @@ export function JevSettings() {
           </>}
         </p>
       )}
-      {saving && <p className="t-caption" role="status">Saving Jev settings...</p>}
+      {saving && <p className="t-caption" role="status">Saving decision settings...</p>}
       {error && <p className="t-caption" role="alert" style={{ color: 'var(--danger)' }}>{error}</p>}
     </div>
   );

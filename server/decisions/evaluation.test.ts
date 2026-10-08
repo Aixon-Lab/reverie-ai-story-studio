@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import type { JevResult } from '../providers/jev';
-import { evaluateJev, JEV_EVALUATION_CASES } from './evaluation';
+import type { DecisionResult } from '../providers/decisions';
+import { evaluateDecisions, DECISION_EVALUATION_CASES } from './evaluation';
 
-function correct(index: number): JevResult {
-  const fixture = JEV_EVALUATION_CASES[index];
+function correct(index: number): DecisionResult {
+  const fixture = DECISION_EVALUATION_CASES[index];
   return { answers: Object.fromEntries(Object.entries(fixture.expected).map(([id, expected]) => {
     if ('noul' in expected) return [id, { type: 'noul', noul: expected.noul ? .99 : .01 }];
     const question = fixture.request.questions[id];
@@ -16,8 +16,8 @@ function correct(index: number): JevResult {
 describe('synthetic live evaluation accounting', () => {
   it('reports success only when every fixture has a confident correct answer', async () => {
     let index = 0;
-    const report = await evaluateJev(async request => {
-      expect(request).toEqual(JEV_EVALUATION_CASES[index].request);
+    const report = await evaluateDecisions(async request => {
+      expect(request).toEqual(DECISION_EVALUATION_CASES[index].request);
       return correct(index++);
     });
     expect(report.allPassed).toBe(true);
@@ -27,7 +27,7 @@ describe('synthetic live evaluation accounting', () => {
   });
   it('does not count wrong or uncertain answers as successes', async () => {
     let index = 0;
-    const report = await evaluateJev(async () => {
+    const report = await evaluateDecisions(async () => {
       const result = correct(index);
       if (index === 0) result.answers.speaker = { type: 'choice', choice: 'bell', confidence: 1, probabilities: { aster: 0, bell: 1, human: 0 } };
       if (index === 1) result.answers.speaker = { type: 'choice', choice: 'bell', confidence: .2, probabilities: { aster: .3, bell: .4, human: .3 } };
@@ -44,7 +44,7 @@ describe('synthetic live evaluation accounting', () => {
   });
   it.each(['null', 'throws', 'missing-answer'])('stops after %s and distinguishes unattempted fixtures', async mode => {
     let calls = 0;
-    const report = await evaluateJev(async () => {
+    const report = await evaluateDecisions(async () => {
       calls++;
       if (mode === 'throws') throw new Error('Provider echoed a credential: synthetic-sensitive-text');
       return mode === 'null' ? null : { answers: {} };
@@ -58,8 +58,8 @@ describe('synthetic live evaluation accounting', () => {
     expect(JSON.stringify(report)).not.toContain('synthetic-sensitive-text');
   });
   it('does not allow a runner to mutate the public fixtures for later evaluations', async () => {
-    const before = structuredClone(JEV_EVALUATION_CASES);
-    await evaluateJev(async request => { request.state = 'changed'; delete request.questions.speaker; return null; });
-    expect(JEV_EVALUATION_CASES).toEqual(before);
+    const before = structuredClone(DECISION_EVALUATION_CASES);
+    await evaluateDecisions(async request => { request.state = 'changed'; delete request.questions.speaker; return null; });
+    expect(DECISION_EVALUATION_CASES).toEqual(before);
   });
 });

@@ -2,7 +2,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { parseCard } from '../../shared/codec/card';
 const state = vi.hoisted(() => ({ settings: {} as any, cards: [] as any[], group: {} as any,
-  messages: [] as any[], jevResult: null as any, requests: [] as any[], llmCalls: 0,
+  messages: [] as any[], decisionResult: null as any, requests: [] as any[], llmCalls: 0,
   llm: '{"next":"Aster","reason":"Addressed","urgency":"reply","alternates":[]}' }));
 vi.mock('../storage', () => ({ dirs: {}, DATA_DIR: '/synthetic', sanitizeId: (id: string) => id }));
 vi.mock('../routes/library', () => ({
@@ -16,10 +16,10 @@ vi.mock('../routes/chats', () => ({
   loadChatMeta: async () => ({ id: 'synthetic', groupId: 'g', personaId: 'p', variables: {} }),
   loadMessages: async () => structuredClone(state.messages), loadGroup: async () => state.group,
 }));
-vi.mock('../providers/jev', () => ({ decideJev: async (settings: any, request: any) => {
-  if (!settings.jevEnabled) return null;
+vi.mock('../providers/decisions', () => ({ requestDecision: async (settings: any, request: any) => {
+  if (!settings.decisionsEnabled) return null;
   state.requests.push(request);
-  return state.jevResult;
+  return state.decisionResult;
 } }));
 vi.mock('../providers/text', () => ({ generateOnce: async () => { state.llmCalls++; return state.llm; } }));
 vi.mock('../retrieval/service', () => ({}));
@@ -30,14 +30,14 @@ vi.mock('../routes/brain', () => ({}));
 import { generate } from '../routes/generate';
 
 beforeEach(() => {
-  state.settings = { textConnection: { provider: 'custom', model: 'synthetic' }, activePersonaId: 'p', globalLorebooks: [], jevEnabled: false };
+  state.settings = { textConnection: { provider: 'custom', model: 'synthetic' }, activePersonaId: 'p', globalLorebooks: [], decisionsEnabled: false };
   state.cards = ['Aster', 'Bellamy', 'Disabled'].map((name, i) => parseCard(JSON.stringify({ name, description: 'A traveler.' }), `c${i}`));
   state.group = { id: 'g', members: ['c0', 'c1', 'c2'], disabledMembers: ['c2'], playAs: 'c1', narratorEnabled: false, genesisEnabled: false };
   state.messages = [
     { id: 'hidden', text: 'HIDDEN_SENTINEL', hiddenFromPrompt: true, speaker: { displayName: 'Player', type: 'user' }, controlledBy: 'human' },
     { id: 'visible', text: 'Aster, what happened?', speaker: { displayName: 'Player', type: 'user' }, controlledBy: 'human' },
   ];
-  state.requests = []; state.llmCalls = 0; state.jevResult = null;
+  state.requests = []; state.llmCalls = 0; state.decisionResult = null;
   state.llm = '{"next":"Aster","reason":"Addressed","urgency":"reply","alternates":[]}';
 });
 async function request(route: '/turn' | '/genesis/scan') {
@@ -48,10 +48,10 @@ async function request(route: '/turn' | '/genesis/scan') {
   return result;
 }
 function turnAnswer(probability = 0.95, selected = 'cast_0') {
-  state.jevResult = { answers: { speaker: { type: 'choice', choice: selected, confidence: 0.9, probabilities: { [selected]: probability } } } };
+  state.decisionResult = { answers: { speaker: { type: 'choice', choice: selected, confidence: 0.9, probabilities: { [selected]: probability } } } };
 }
 
-describe('Jev route integration', () => {
+describe('Decision route integration', () => {
   it('uses the existing turn LLM unchanged when disabled', async () => {
     const result = await request('/turn');
     expect(result).toMatchObject({ status: 200, body: { next: 'Aster', speakerId: 'c0' } });
@@ -59,7 +59,7 @@ describe('Jev route integration', () => {
     expect(state.llmCalls).toBe(1);
   });
   it('replaces a paid turn call with a confident allowed decision', async () => {
-    state.settings.jevEnabled = true; turnAnswer();
+    state.settings.decisionsEnabled = true; turnAnswer();
     expect(await request('/turn')).toMatchObject({ status: 200, body: { next: 'Aster', speakerId: 'c0' } });
     expect(state.llmCalls).toBe(0);
     const sent = state.requests[0];
@@ -69,7 +69,7 @@ describe('Jev route integration', () => {
     expect(sent.state.cast.find((c: any) => c.name === 'Bellamy').human).toBe(true);
   });
   it('derives speaker frequency only from visible nonempty turns', async () => {
-    state.settings.jevEnabled = true; turnAnswer();
+    state.settings.decisionsEnabled = true; turnAnswer();
     const characterTurn = (id: string, text: string, hiddenFromPrompt = false) => ({
       id, text, hiddenFromPrompt, speaker: { displayName: 'Aster', type: 'character', characterId: 'c0' }, controlledBy: 'ai',
     });
@@ -83,38 +83,38 @@ describe('Jev route integration', () => {
     expect(sent.state.transcript.map((m: any) => m.text)).toEqual(['I will explain.', 'Aster, what happened?']);
   });
   it.each(['unavailable', 'uncertain', 'human-seat', 'disabled-narrator'])('preserves the existing fallback for %s', async mode => {
-    state.settings.jevEnabled = true;
+    state.settings.decisionsEnabled = true;
     if (mode === 'uncertain') turnAnswer(0.55);
     if (mode === 'human-seat') turnAnswer(0.95, 'cast_1');
     if (mode === 'disabled-narrator') turnAnswer(0.95, 'narration');
     expect(await request('/turn')).toMatchObject({ body: { next: 'Aster', speakerId: 'c0' } });
     expect(state.llmCalls).toBe(1);
   });
-  it('retains the user seat when Jev selects waiting for the human', async () => {
-    state.settings.jevEnabled = true; turnAnswer(0.95, 'human');
+  it('retains the user seat when the decision model selects waiting for the human', async () => {
+    state.settings.decisionsEnabled = true; turnAnswer(0.95, 'human');
     expect(await request('/turn')).toMatchObject({ body: { next: 'USER', urgency: 'await_user', speakerId: null } });
     expect(state.llmCalls).toBe(0);
   });
   it('makes neither decision call when genesis is disabled', async () => {
-    state.settings.jevEnabled = true;
+    state.settings.decisionsEnabled = true;
     expect(await request('/genesis/scan')).toMatchObject({ body: { needed: false, hint: '' } });
     expect(state.requests).toHaveLength(0); expect(state.llmCalls).toBe(0);
   });
-  it('retains the existing genesis scan when Jev is disabled', async () => {
+  it('retains the existing genesis scan when the decision model is disabled', async () => {
     state.group.genesisEnabled = true; state.llm = '{"needed":true,"hint":"The courier at the door."}';
     expect(await request('/genesis/scan')).toMatchObject({ body: { needed: true, hint: 'The courier at the door.' } });
     expect(state.requests).toHaveLength(0); expect(state.llmCalls).toBe(1);
   });
   it('skips a paid genesis scan on confident negative evidence', async () => {
-    state.settings.jevEnabled = true; state.group.genesisEnabled = true;
-    state.jevResult = { answers: { genesis: { type: 'noul', noul: 0.05 } } };
+    state.settings.decisionsEnabled = true; state.group.genesisEnabled = true;
+    state.decisionResult = { answers: { genesis: { type: 'noul', noul: 0.05 } } };
     expect(await request('/genesis/scan')).toMatchObject({ body: { needed: false, hint: '' } });
     expect(state.llmCalls).toBe(0);
     expect(JSON.stringify(state.requests)).not.toContain('HIDDEN_SENTINEL');
   });
   it.each([0.5, 0.95])('generates the creative hint through the LLM for genesis score %s', async noul => {
-    state.settings.jevEnabled = true; state.group.genesisEnabled = true;
-    state.jevResult = { answers: { genesis: { type: 'noul', noul } } };
+    state.settings.decisionsEnabled = true; state.group.genesisEnabled = true;
+    state.decisionResult = { answers: { genesis: { type: 'noul', noul } } };
     state.llm = '{"needed":true,"hint":"The courier at the door."}';
     expect(await request('/genesis/scan')).toMatchObject({ body: { needed: true, hint: 'The courier at the door.' } });
     expect(state.llmCalls).toBe(1);

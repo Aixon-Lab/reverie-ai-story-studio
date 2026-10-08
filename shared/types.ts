@@ -680,7 +680,11 @@ export interface AppSettings {
   /** Up to MAX_PINNED_MODELS quick-switch targets. */
   pinnedModels?: PinnedModel[];
   utilityConnection?: TextConnection | null;
-  /** Opt-in finite-choice decisions via Jev on OpenRouter. ZDR is mandatory. */
+  /** Opt-in structured decisions (Clef) on OpenRouter. ZDR is mandatory. */
+  decisionsEnabled?: boolean;
+  /** Which decision model answers them; unknown ids fall back to Clef. */
+  decisionModel?: string;
+  /** @deprecated Jev-era switch, read once and migrated to `decisionsEnabled`. */
   jevEnabled?: boolean;
   /** Unset behaves as enabled+strict: local-first is the default posture. */
   localVision?: LocalVisionSettings | null;

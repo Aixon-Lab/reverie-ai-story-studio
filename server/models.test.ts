@@ -35,10 +35,10 @@ const flash: OpenRouterModelRaw = {
 };
 
 describe('openrouter model mapping', () => {
-  it('keeps decision-only Jev out of prose and image model selection', () => {
+  it('keeps decision-only models out of prose and image model selection', () => {
     for (const architecture of [undefined, { modality: 'text->decisions' }, { output_modalities: ['decisions'] }]) {
-      expect(openRouterSupportsKind({ id: 'typesafe/jev-1.13', architecture }, 'text')).toBe(false);
-      expect(openRouterSupportsKind({ id: 'typesafe/jev-1.13', architecture }, 'image')).toBe(false);
+      expect(openRouterSupportsKind({ id: 'cloudflare/clef', architecture }, 'text')).toBe(false);
+      expect(openRouterSupportsKind({ id: 'cloudflare/clef', architecture }, 'image')).toBe(false);
     }
     expect(openRouterSupportsKind(flash, 'text')).toBe(true);
     expect(openRouterSupportsKind({ id: 'vendor/legacy' }, 'text')).toBe(true);

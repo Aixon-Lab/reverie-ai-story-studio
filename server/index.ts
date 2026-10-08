@@ -19,6 +19,7 @@ import { terminal } from './routes/terminal';
 import { skillRoutes } from './routes/skills';
 import { assistant } from './routes/assistant';
 import { novels } from './routes/novels';
+import { phone } from './routes/phone';
 
 const PREFERRED_PORT = Number(process.env.PORT || 6969);
 /** How many consecutive ports to try after the preferred one is taken (6969 → 6989). */
@@ -67,6 +68,7 @@ app.use('/api', generate);
 app.use('/api', skillRoutes);
 app.use('/api', assistant);
 app.use('/api', novels);
+app.use('/api', phone);
 app.use('/api', terminal);
 
 // production static build

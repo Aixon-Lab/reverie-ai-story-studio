@@ -674,6 +674,26 @@ export interface LocalVisionSettings {
   idleUnloadMs: number;
 }
 
+/**
+ * Phone camera routing. Photos taken on the in-story phone are generated from a
+ * text prompt only — no reference image ever leaves the machine.
+ */
+export interface PhoneSettings {
+  /**
+   * openai: OpenAI direct (gpt-image-1-mini by default — the cheapest GPT Image
+   *   model, listed by OpenAI as zero-data-retention eligible). ZDR on OpenAI is
+   *   an organization setting this app cannot see, so it stays blocked until the
+   *   owner confirms their organization has it.
+   * openrouter: an image model OpenRouter lists as ZDR, enforced per request.
+   * main: whatever the Image connection is set to.
+   */
+  camera: 'openai' | 'openrouter' | 'main';
+  openaiModel: string;
+  openaiZdrConfirmed: boolean;
+  openrouterModel: string;
+  quality: 'low' | 'medium' | 'high';
+}
+
 export interface AppSettings {
   embedding?: import('./embedding').EmbeddingSettings;
   textConnection: TextConnection;
@@ -698,6 +718,8 @@ export interface AppSettings {
    */
   cheapConnection?: TextConnection | null;
   imageConnection: ImageConnection;
+  /** The in-story phone (shared/phone.ts). */
+  phone?: PhoneSettings;
   activePresetId: string;
   activePersonaId: string;
   activeInstructId: string;

@@ -23,6 +23,7 @@ import { dirs, DATA_DIR, listJsonFiles, readJson, readBlob, writeBlob, sanitizeI
 import { configureEmbeddings, embeddingProgress } from '../retrieval/configuration';
 import { embeddingCatalog, requireEmbeddingModel } from '../providers/embeddingModels';
 import { DECISION_MODELS, decisionModelOf } from '../providers/decisions';
+import { DEFAULT_PHONE_SETTINGS } from '../../shared/phone';
 
 export const library = Router();
 
@@ -92,6 +93,7 @@ export async function loadSettings(): Promise<AppSettings> {
     // under the same mandatory ZDR, now answered by Clef.
     decisionsEnabled: s.decisionsEnabled === true || (s.decisionsEnabled === undefined && s.jevEnabled === true),
     decisionModel: decisionModelOf(s),
+    phone: { ...DEFAULT_PHONE_SETTINGS, ...(s.phone ?? {}) },
     jevEnabled: undefined,
     wiSettings: { ...DEFAULT_SETTINGS.wiSettings, ...(s.wiSettings ?? {}) },
     reasoningSettings: { ...DEFAULT_SETTINGS.reasoningSettings, ...(s.reasoningSettings ?? {}) },
@@ -636,6 +638,16 @@ library.put('/settings', async (req, res, next) => {
     }
     if (body.decisionModel !== undefined && (typeof body.decisionModel !== 'string' || !Object.hasOwn(DECISION_MODELS, body.decisionModel))) {
       return res.status(400).json({ error: 'Choose Clef or Clef Flash as the decision model.' });
+    }
+    if (body.phone !== undefined) {
+      const p = body.phone as unknown as Record<string, unknown>;
+      const ok = !!p && typeof p === 'object'
+        && ['openai', 'openrouter', 'main'].includes(String(p.camera))
+        && typeof p.openaiModel === 'string' && /^gpt-image[a-z0-9.-]*$/i.test(p.openaiModel)
+        && typeof p.openrouterModel === 'string' && p.openrouterModel.length < 200
+        && typeof p.openaiZdrConfirmed === 'boolean'
+        && ['low', 'medium', 'high'].includes(String(p.quality));
+      if (!ok) return res.status(400).json({ error: 'Phone camera settings are incomplete or invalid.' });
     }
     if (body.embedding !== undefined) {
       const e = body.embedding;

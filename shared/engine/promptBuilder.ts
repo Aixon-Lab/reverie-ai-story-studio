@@ -100,6 +100,12 @@ export interface BuildInput {
   /** Optional, static decision-model response guidance; dropped before protected history. */
   decisionGuidance?: string;
   /**
+   * What happened on the in-story phone that this speaker could know about
+   * (shared/phone.ts `composePhoneContext`). Scene evidence, budgeted after
+   * memory and dropped whole rather than cut.
+   */
+  phoneContext?: string;
+  /**
    * Selector tail for the inline skill router — the roster the model picks the
    * *next* turn's skills from. Sits at the very end of the prompt because it is
    * bookkeeping, and bookkeeping must never come between the story and the reply.
@@ -425,6 +431,11 @@ export function buildPrompt(input: BuildInput): PromptPlan {
   // Skills sit after memory: what the character *carries* outranks what they
   // happen to be good at, and when the window is tight this is the block that
   // should give way first.
+  // The phone is part of the scene, so it sits with memory — after what they
+  // carry, before what they happen to be good at.
+  if (input.phoneContext?.trim() && !draftScripted) {
+    pre.push({ source: 'phone', msg: { role: 'system', content: input.phoneContext.trim() } });
+  }
   if (input.skillContext?.trim()) {
     pre.push({ source: 'skills', msg: { role: 'system', content: input.skillContext.trim() } });
   }
@@ -745,9 +756,10 @@ export function buildPrompt(input: BuildInput): PromptPlan {
   const summarySlot = pre.find(s => s.source === 'summary');
   const selectorSlot = tail.find(s => s.source === 'skillSelector');
   const decisionSlot = pre.find(s => s.source === 'decisionGuidance');
+  const phoneSlot = pre.find(s => s.source === 'phone');
   const injectionSlots = historySlots.filter(s => !s.messageId);
   const transcriptSlots = historySlots.filter(s => s.messageId && s.msg.content.trim());
-  const preFixed = pre.filter(s => s !== brainSlot && s !== skillSlot && s !== summarySlot && s !== decisionSlot);
+  const preFixed = pre.filter(s => s !== brainSlot && s !== skillSlot && s !== summarySlot && s !== decisionSlot && s !== phoneSlot);
   const tailFixed = tail.filter(s => s !== selectorSlot);
   const separator: Slot = { source: 'newChat', msg: { role: 'system', content: sub(effectiveChatStart) } };
   const fixedTokens = [...preFixed, ...post, ...tailFixed, ...injectionSlots, separator].reduce((n, s) => n + cost(s), 0);
@@ -806,6 +818,7 @@ export function buildPrompt(input: BuildInput): PromptPlan {
     return null;
   }
   const keptBrain = admit(brainSlot, Math.floor(budget / 3), trimBlockToTokens);
+  const keptPhone = admit(phoneSlot, Math.min(900, Math.floor(budget * 0.05)));
   const keptSkills = admit(skillSlot, Math.floor(budget * 0.35), trimSkillBlockToTokens);
   // Summaries are navigation aids, not indispensable authority. Drop a summary
   // that does not fit rather than silently truncating its negation or condition.
@@ -814,6 +827,7 @@ export function buildPrompt(input: BuildInput): PromptPlan {
   const keptDecision = admit(decisionSlot, Math.min(320, Math.floor(budget * 0.02)));
   const preWithBrain = pre.flatMap(s => {
     if (s === decisionSlot) return keptDecision ? [keptDecision] : [];
+    if (s === phoneSlot) return keptPhone ? [keptPhone] : [];
     if (s === brainSlot) return keptBrain ? [keptBrain] : [];
     if (s === skillSlot) return keptSkills ? [keptSkills] : [];
     if (s === summarySlot) return keptSummary ? [keptSummary] : [];

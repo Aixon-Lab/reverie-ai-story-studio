@@ -47,6 +47,8 @@ export const dirs = {
   /** Global craft documents any character can draw on (see docs/skills-system.md). */
   skills: path.join(DATA_DIR, 'skills'),
   novels: path.join(DATA_DIR, 'novels'),
+  /** The in-story phone, one file per conversation (shared/phone.ts). */
+  phones: path.join(DATA_DIR, 'phones'),
 };
 
 export function ensureDataDirs(): void {

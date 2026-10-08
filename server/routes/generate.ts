@@ -57,6 +57,8 @@ import { createSkillTagFilter, extractSkillTag } from '../../shared/skills';
 import { getDecisionStatus } from '../providers/decisions';
 import { decideSpeaker, decideGenesisNeed } from '../decisions/workflows';
 import { decisionResponseGuidance } from '../decisions/response';
+import { composePhoneContext } from '../../shared/phone';
+import { loadPhone } from '../phone/store';
 import {
   chatSkillState, decisionFromTag, prepareSkillTurn, scoutSkills, type SkillTurn,
 } from '../skills/service';
@@ -283,6 +285,18 @@ generate.post('/generate', async (req, res) => {
     ...(err instanceof ContextBudgetError ? { code: err.code, requiredTokens: err.requiredTokens, availableTokens: err.availableTokens } : {}),
   });
   let decisionGuidance = '';
+  /**
+   * The in-story phone, seen from this speaker's side: only threads they are in
+   * and posts they could see. The narrator and the human's own drafts see the
+   * owner's screen. A missing or broken phone is simply no phone.
+   */
+  let phoneContext = '';
+  try {
+    const ownerView = isNarrator || isDraftTurn || generationType === 'suggest_user';
+    phoneContext = composePhoneContext(await loadPhone(chatId), {
+      speakerCharacterId: ownerView ? null : card.id, speakerName: ownerView ? 'the narrator' : card.name, now: Date.now(),
+    });
+  } catch { phoneContext = ''; }
   const buildInputFor = (brainText?: string, skills?: { block?: string; selector?: string }): BuildInput => ({
     preset,
     modelContext: modelLimit.contextTokens,
@@ -315,6 +329,7 @@ generate.post('/generate', async (req, res) => {
     skillContext: skills?.block,
     skillSelector: skills?.selector,
     decisionGuidance,
+    phoneContext,
     wiSettings: {
       scanDepth: settings.wiSettings.depth,
       budgetPercent: settings.wiSettings.budgetPercent,

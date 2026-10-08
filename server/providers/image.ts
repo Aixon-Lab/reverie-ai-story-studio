@@ -9,6 +9,8 @@ export interface ImageRequest {
   aspect: '1:1' | '3:4' | '4:3' | '16:9' | '9:16';
   /** base64 data-URIs of reference images (style/character consistency) */
   references?: string[];
+  /** GPT Image tiers; ignored by providers without one. */
+  quality?: 'low' | 'medium' | 'high';
 }
 
 export interface ImageResult {
@@ -26,7 +28,7 @@ export const IMAGE_CATALOG: Record<string, { label: string; models: string[] }> 
   },
   openai: {
     label: 'OpenAI (GPT Image)',
-    models: ['gpt-image-2', 'gpt-image-1.5', 'gpt-image-1'],
+    models: ['gpt-image-2', 'gpt-image-1.5', 'gpt-image-1', 'gpt-image-1-mini'],
   },
   openrouter: {
     label: 'OpenRouter (aggregator)',
@@ -91,7 +93,13 @@ async function openaiImage(conn: ImageConnection, req: ImageRequest, apiKey: str
   const res = await zdrFetch(`${base}/images/generations`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
-    body: JSON.stringify({ model: conn.model, prompt: req.prompt, size: sizes[req.aspect] ?? '1024x1024', n: 1 }),
+    body: JSON.stringify({
+      model: conn.model, prompt: req.prompt, size: sizes[req.aspect] ?? '1024x1024', n: 1,
+      // GPT Image models accept a moderation level; 'low' is the least restrictive
+      // OpenAI allows. This is fiction for adults, and the default refuses ordinary
+      // romance and swimwear. OpenAI's own usage policies still apply.
+      ...(/^gpt-image/i.test(conn.model) ? { moderation: 'low', ...(req.quality ? { quality: req.quality } : {}) } : {}),
+    }),
   });
   if (!res.ok) throw new Error(`OpenAI image error ${res.status}: ${(await res.text()).slice(0, 400)}`);
   const json: any = await res.json();

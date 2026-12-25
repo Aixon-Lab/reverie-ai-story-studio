@@ -187,8 +187,11 @@ export const api = {
       ),
     clear: () => http<{ ok: boolean; stats: TerminalStats }>('DELETE', '/terminal'),
     /** Live tail. Returns an unsubscribe function. */
-    stream: (since: number, onEntry: (e: TerminalEntry) => void, onInit?: (e: TerminalEntry[]) => void) => {
+    stream: (since: number, onEntry: (e: TerminalEntry) => void, onInit?: (e: TerminalEntry[]) => void, onState?: (state: 'open' | 'retrying' | 'closed') => void) => {
       const es = new EventSource(`/api/terminal/stream?since=${since}`);
+      es.onopen = () => onState?.('open');
+      // The browser retries by itself unless the server refused outright.
+      es.onerror = () => onState?.(es.readyState === EventSource.CLOSED ? 'closed' : 'retrying');
       es.addEventListener('init', (ev) => {
         try { onInit?.(JSON.parse((ev as MessageEvent).data).entries ?? []); } catch { /* ignore */ }
       });

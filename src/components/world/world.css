@@ -22,7 +22,8 @@
   font-size: 12px; color: var(--ink-muted);
 }
 /* The panel is long, so a failure has to follow you to where you clicked. */
-.wld-alerts { position: sticky; top: 0; z-index: 1; display: flex; flex-direction: column; gap: 6px; background: var(--surface-0); box-shadow: 0 -16px 0 var(--surface-0); }
+.wld-alerts { position: sticky; top: 0; z-index: 1; flex-shrink: 0; background: var(--surface-0); box-shadow: 0 -16px 0 var(--surface-0); }
+.wld-alerts-list { display: flex; flex-direction: column; gap: 6px; }
 .wld-alerts .wld-problem { border-color: var(--hairline-strong); color: var(--ink); }
 .wld-problem > span { min-width: 0; }
 
@@ -62,8 +63,11 @@
 .wld-option:hover .wld-option-face { border-color: var(--hairline-strong); color: var(--ink); }
 .wld-option input:checked + .wld-option-face { background: var(--ink); border-color: var(--ink); color: var(--ink-inverse); }
 
-.wld-refused summary { cursor: pointer; width: fit-content; border-radius: 4px; }
-.wld-refused summary:hover { color: var(--ink); }
+.wld-refused button { display: inline-flex; align-items: center; gap: 4px; width: fit-content; padding: 0; border: 0; background: none; font-family: inherit; cursor: pointer; border-radius: 4px; }
+.wld-refused button:hover { color: var(--ink); }
+.wld-refused button svg { transition: rotate var(--spring-quick-t) var(--spring-quick); }
+.wld-refused button[aria-expanded='true'] svg { rotate: 90deg; }
+.wld-row .wld-textarea { resize: none; }
 .wld-refused ul { padding: 6px 0 0 16px; display: flex; flex-direction: column; gap: 4px; }
 
 .wld-person { flex-direction: row; gap: 12px; }
@@ -82,7 +86,7 @@
 .wld-clock > span { width: 14px; height: 4px; border-radius: 2px; background: var(--hairline-strong); }
 .wld-clock > span[data-on] { background: var(--ink); }
 
-.wld :is(.btn, .chip, .icon-btn, summary):focus-visible,
+.wld :is(.btn, .chip, .icon-btn, .wld-refused button):focus-visible,
 .wld-option input:focus-visible + .wld-option-face,
 .pass-time-trigger:focus-visible,
 .pass-time-item:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
@@ -98,3 +102,14 @@
   .wld-working::before, .wld-bar::after { animation: none; }
   .wld-bar::after { inset: 0; opacity: 0.5; }
 }
+
+/* ---------- motion and states ---------- */
+.wld-curtain { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.wld-writing { display: inline-flex; align-items: center; gap: 6px; }
+.wld-skeleton { display: flex; flex-direction: column; gap: 12px; }
+.wld-skeleton i { display: block; height: 12px; border-radius: 6px; background: var(--hairline); animation: pulse-soft 1.6s ease-in-out infinite; }
+.wld-skeleton i:nth-child(1) { width: 42%; height: 18px; }
+.wld-skeleton i:nth-child(2) { width: 88%; }
+.wld-skeleton i:nth-child(3) { width: 66%; }
+.wld-skeleton i:nth-child(4) { width: 76%; }
+@media (prefers-reduced-motion: reduce) { .wld-skeleton i { animation: none; } }

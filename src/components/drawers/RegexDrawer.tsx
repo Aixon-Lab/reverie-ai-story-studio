@@ -13,7 +13,10 @@ import {
   patternFromWrappers,
 } from '@shared/engine/messageStyle';
 import { useApp } from '../../store';
+import { useMergedSave } from '../../lib/useMergedSave';
+import { useSlidingIndicator } from '../motion/useSlidingIndicator';
 import { DrawerHeader } from './DrawerHost';
+import { useStatus } from './drawerKit';
 import { useConfirm } from '../ConfirmDialog';
 
 const PLACEMENTS: { id: RegexPlacement; label: string }[] = [
@@ -33,27 +36,39 @@ export function RegexDrawer({ onClose }: { onClose: () => void }) {
   const confirm = useConfirm();
   const { settings, saveSettings } = useApp();
   const [tab, setTab] = useState<'style' | 'scripts'>('style');
-  const scripts = settings?.regexScripts ?? [];
-  const styleRules = ensureForcedMessageStyle(settings?.messageStyle).rules;
+  // What is typed lives here until it has been saved; replies never overwrite it.
+  const [localScripts, setLocalScripts] = useState<RegexScript[] | null>(null);
+  const [localRules, setLocalRules] = useState<MessageStyleRule[] | null>(null);
+  const scripts = localScripts ?? settings?.regexScripts ?? [];
+  const styleRules = localRules ?? ensureForcedMessageStyle(settings?.messageStyle).rules;
   const [idx, setIdx] = useState(0);
   const [styleIdx, setStyleIdx] = useState(0);
-  const [status, setStatus] = useState('');
+  const [status, show] = useStatus();
+  const tabs = useSlidingIndicator();
+  const save = useMergedSave<{ scripts?: RegexScript[]; rules?: MessageStyleRule[] }>(async ({ scripts: s, rules }) => {
+    try {
+      await saveSettings({
+        ...(s ? { regexScripts: s } : {}),
+        ...(rules ? { messageStyle: { rules: ensureForcedMessageStyle({ rules }).rules } } : {}),
+      });
+      show({ text: 'Saved' }, 1200);
+    } catch {
+      /* the header shows the failure and offers Retry; the text stays here */
+    }
+  }, 400);
   if (!settings) return null;
 
   const script = scripts[idx] ?? null;
   const rule = styleRules[styleIdx] ?? null;
 
-  function flash(msg: string) {
-    setStatus(msg);
-    setTimeout(() => setStatus(''), 1200);
-  }
-
   function setScripts(next: RegexScript[]) {
-    void saveSettings({ regexScripts: next }).then(() => flash('Saved'));
+    setLocalScripts(next);
+    save({ scripts: next });
   }
 
   function setStyleRules(next: MessageStyleRule[]) {
-    void saveSettings({ messageStyle: { rules: next } }).then(() => flash('Saved'));
+    setLocalRules(next);
+    save({ rules: next });
   }
 
   function patchScript(p: Partial<RegexScript>) {
@@ -76,7 +91,7 @@ export function RegexDrawer({ onClose }: { onClose: () => void }) {
         pattern: patternFromWrappers(r.open, r.close),
       };
     }
-    setStyleRules(ensureForcedMessageStyle({ rules: next }).rules);
+    setStyleRules(next);
   }
 
   async function resetDefaults() {
@@ -92,20 +107,20 @@ export function RegexDrawer({ onClose }: { onClose: () => void }) {
 
   return (
     <>
-      <DrawerHeader title="Regex scripts" onClose={onClose} />
-      <div className="drawer-body">
-        <div className="rail-tabs" style={{ marginBottom: 14 }}>
-          <button type="button" className="rail-tab" data-active={tab === 'style' || undefined} onClick={() => setTab('style')}>
+      <DrawerHeader title="Regex scripts" onClose={onClose} status={status} />
+      {/* Leaving a field saves it at once rather than after the pause. */}
+      <div className="drawer-body" onBlur={() => save.flush()}>
+        <div ref={tabs} className="rail-tabs m-underline" role="tablist" style={{ marginBottom: 14 }}>
+          <button type="button" className="rail-tab" data-active={tab === 'style' || undefined} role="tab" aria-selected={tab === 'style'} onClick={() => setTab('style')}>
             Message Style
           </button>
-          <button type="button" className="rail-tab" data-active={tab === 'scripts' || undefined} onClick={() => setTab('scripts')}>
+          <button type="button" className="rail-tab" data-active={tab === 'scripts' || undefined} role="tab" aria-selected={tab === 'scripts'} onClick={() => setTab('scripts')}>
             Scripts
           </button>
         </div>
-        {status && <p className="t-caption" style={{ color: 'var(--accent)', marginBottom: 10 }}>{status}</p>}
 
         {tab === 'style' && (
-          <>
+          <div className="m-fade">
             <p className="t-caption" style={{ marginBottom: 12 }}>
               Defaults: <strong style={{ color: DIALOGUE.color, fontWeight: 500 }}>&quot;dialogue&quot;</strong> soft white,
               {' '}<span style={{ color: ACTION.color }}>*action / narration / thoughts*</span> soft green.
@@ -276,11 +291,11 @@ export function RegexDrawer({ onClose }: { onClose: () => void }) {
                 )}
               </>
             )}
-          </>
+          </div>
         )}
 
         {tab === 'scripts' && (
-          <>
+          <div className="m-fade">
             <p className="t-caption" style={{ marginBottom: 12 }}>
               Advanced find/replace on input, output, and prompts. Message Style (other tab) is the usual path for dialogue formatting.
             </p>
@@ -346,7 +361,7 @@ export function RegexDrawer({ onClose }: { onClose: () => void }) {
                 </div>
               </>
             )}
-          </>
+          </div>
         )}
       </div>
     </>

@@ -15,6 +15,7 @@ import { GlobeLoader } from '../GlobeLoader';
 import { DrawerHeader } from './DrawerHost';
 import { api, type TerminalEntry } from '../../api';
 import { useConfirm } from '../ConfirmDialog';
+import { SoftReveal } from '../SoftReveal';
 
 type Filter = 'all' | 'reply' | 'brain' | 'errors';
 
@@ -26,11 +27,15 @@ export function TerminalDrawer({ onClose }: { onClose: () => void }) {
   const [query, setQuery] = useState('');
   const [follow, setFollow] = useState(true);
   const [live, setLive] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const [clearError, setClearError] = useState('');
   const scrollRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     let stop: (() => void) | undefined;
     let cancelled = false;
+    setFailed(false);
     (async () => {
       try {
         const initial = await api.terminal.read(0);
@@ -46,14 +51,19 @@ export function TerminalDrawer({ onClose }: { onClose: () => void }) {
             const seen = new Set(prev.map((x) => x.id));
             return [...prev, ...backlog.filter((b) => !seen.has(b.id))].slice(-400);
           }),
+          (state) => {
+            if (cancelled) return;
+            setLive(state === 'open');
+            if (state === 'closed') setFailed(true);
+          },
         );
         setLive(true);
       } catch {
-        setLive(false);
+        if (!cancelled) setFailed(true);
       }
     })();
     return () => { cancelled = true; stop?.(); setLive(false); };
-  }, []);
+  }, [attempt]);
 
   // Follow the tail only while the user is already at the bottom — scrolling up
   // to read a prompt must not be yanked away by the next call landing.
@@ -95,8 +105,13 @@ export function TerminalDrawer({ onClose }: { onClose: () => void }) {
       confirmLabel: 'Clear',
       danger: true,
     })) return;
-    await api.terminal.clear().catch(() => undefined);
-    setEntries([]);
+    setClearError('');
+    try {
+      await api.terminal.clear();
+      setEntries([]);
+    } catch (err: any) {
+      setClearError(err?.message || 'Could not clear the log.');
+    }
   }
 
   /** Plain-text dump, for pasting into a bug report. */
@@ -140,8 +155,9 @@ export function TerminalDrawer({ onClose }: { onClose: () => void }) {
           />
           <div className="term-actions">
             <span className={`term-live${live ? ' is-on' : ''}`}>
-              {live ? <>● live</> : <><GlobeLoader size={12} /> connecting</>}
+              {live ? <>● live</> : failed ? <>○ offline</> : <><GlobeLoader size={12} /> connecting</>}
             </span>
+            {failed && <button type="button" className="btn btn-ghost btn-sm" onClick={() => setAttempt((n) => n + 1)}>Reconnect</button>}
             <span className="t-caption">{filtered.length} of {entries.length}</span>
             <button className="btn btn-ghost btn-sm" onClick={download} disabled={!filtered.length}>
               <Download size={13} /> Export
@@ -151,6 +167,8 @@ export function TerminalDrawer({ onClose }: { onClose: () => void }) {
             </button>
           </div>
         </div>
+
+        <SoftReveal show={!!clearError}><p className="t-caption drawer-error" role="alert">{clearError}</p></SoftReveal>
 
         <div
           className="term-scroll"
@@ -162,7 +180,9 @@ export function TerminalDrawer({ onClose }: { onClose: () => void }) {
         >
           {!filtered.length && (
             <p className="t-caption term-empty">
-              {entries.length
+              {failed
+                ? 'Could not reach the session log.'
+                : entries.length
                 ? 'Nothing matches that filter.'
                 : 'Nothing yet. Send a message and the calls will appear here as they happen.'}
             </p>
@@ -207,8 +227,8 @@ function TerminalRow({
         </span>
       </button>
 
-      {open && (
-        <div className="term-detail">
+      <SoftReveal show={open}>
+        {open && <div className="term-detail">
           {entry.params && (
             <pre className="term-pre term-params">{JSON.stringify(entry.params, null, 1)}</pre>
           )}
@@ -220,8 +240,8 @@ function TerminalRow({
           ))}
           {entry.text !== undefined && <pre className="term-pre term-out">{entry.text || '(empty)'}</pre>}
           {entry.error && <pre className="term-pre term-err">{entry.error}</pre>}
-        </div>
-      )}
+        </div>}
+      </SoftReveal>
     </div>
   );
 }

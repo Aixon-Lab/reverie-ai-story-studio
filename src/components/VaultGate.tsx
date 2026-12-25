@@ -6,10 +6,12 @@
  * The password is only ever held in this component's state and posted once; it
  * is never stored, cached, or written anywhere.
  */
+import { Presence } from './motion/Presence';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
-import { Lock, ShieldCheck } from 'lucide-react';
+import { Check, Lock, ShieldCheck } from 'lucide-react';
 import { GlobeLoader } from './GlobeLoader';
+import { SoftReveal } from './SoftReveal';
+import { smoothHeight } from './motion/smoothHeight';
 import { api, onVaultLocked, type VaultStatus } from '../api';
 import { BrandLogo } from './BrandLogo';
 import { passwordStrength } from '../lib/passwordStrength';
@@ -21,8 +23,10 @@ export function VaultGate({ children }: { children: ReactNode }) {
   const [phase, setPhase] = useState<Phase>('checking');
   const [status, setStatus] = useState<VaultStatus | null>(null);
   const [error, setError] = useState('');
+  const [probing, setProbing] = useState(false);
 
   const probe = useCallback(async () => {
+    setProbing(true);
     try {
       const s = await api.vault.status();
       setStatus(s);
@@ -30,6 +34,8 @@ export function VaultGate({ children }: { children: ReactNode }) {
     } catch (err: any) {
       setError(err?.message || 'Cannot reach the Reverie server.');
       setPhase('offline');
+    } finally {
+      setProbing(false);
     }
   }, []);
 
@@ -44,16 +50,14 @@ export function VaultGate({ children }: { children: ReactNode }) {
     [],
   );
 
-  if (phase === 'open' || isLayoutQa()) return <>{children}</>;
+  const open = phase === 'open' || isLayoutQa();
 
   return (
-    <div className="vault-gate">
-      <motion.div
-        className="vault-card"
-        initial={{ opacity: 0, y: 12, scale: 0.985 }}
-        animate={{ opacity: 1, y: 0, scale: 1 }}
-        transition={{ duration: 0.45, ease: [0.22, 1, 0.36, 1] }}
-      >
+    <>
+    {open ? children : null}
+    <Presence>{open ? null : (
+    <div className="vault-gate m-scrim">
+      <div className="vault-card m-dialog" ref={smoothHeight}>
         <div className="vault-brand">
           <BrandLogo size="lg" />
         </div>
@@ -65,17 +69,21 @@ export function VaultGate({ children }: { children: ReactNode }) {
         )}
 
         {phase === 'offline' && (
-          <>
+          <div className="vault-step m-fade">
             <h1 className="vault-title">Server unreachable</h1>
             <p className="vault-hint">{error}</p>
-            <button className="vault-btn" onClick={probe}>Retry</button>
-          </>
+            <button className="vault-btn" onClick={probe} disabled={probing}>
+              {probing ? <><GlobeLoader size={15} /> Reconnecting…</> : 'Retry'}
+            </button>
+          </div>
         )}
 
         {phase === 'locked' && <UnlockForm status={status} onOpen={probe} />}
         {phase === 'setup' && <SetupForm onDone={probe} onSkip={() => setPhase('open')} />}
-      </motion.div>
+      </div>
     </div>
+    )}</Presence>
+    </>
   );
 }
 
@@ -88,7 +96,8 @@ function UnlockForm({ status, onOpen }: { status: VaultStatus | null; onOpen: ()
   const [cooldown, setCooldown] = useState(Math.ceil((status?.lockoutUntil ?? 0) / 1000));
   const inputRef = useRef<HTMLInputElement>(null);
 
-  useEffect(() => { inputRef.current?.focus(); }, []);
+  // Also after an attempt: the field is disabled while busy, so focus has to wait for it.
+  useEffect(() => { if (!busy && cooldown === 0) inputRef.current?.focus(); }, [busy, cooldown]);
 
   useEffect(() => {
     if (cooldown <= 0) return;
@@ -99,8 +108,9 @@ function UnlockForm({ status, onOpen }: { status: VaultStatus | null; onOpen: ()
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     if (busy || cooldown > 0 || !password) return;
+    // The previous message stays put until there is a new answer, so the card
+    // does not shrink and grow again on every attempt.
     setBusy(true);
-    setError('');
     try {
       await api.vault.unlock(password);
       setPassword('');
@@ -114,14 +124,13 @@ function UnlockForm({ status, onOpen }: { status: VaultStatus | null; onOpen: ()
         if (s?.lockoutUntil) setCooldown(Math.ceil(s.lockoutUntil / 1000));
       }
       setPassword('');
-      inputRef.current?.focus();
     } finally {
       setBusy(false);
     }
   }
 
   return (
-    <form onSubmit={submit}>
+    <form className="vault-step m-fade" onSubmit={submit}>
       <h1 className="vault-title"><Lock size={18} /> Reverie is locked</h1>
       <p className="vault-hint">
         Your chats, characters and API keys are encrypted on disk. Enter your password to open them.
@@ -132,22 +141,15 @@ function UnlockForm({ status, onOpen }: { status: VaultStatus | null; onOpen: ()
         type="password"
         autoComplete="current-password"
         placeholder="Password"
+        aria-label="Password"
+        aria-invalid={!!error}
         value={password}
         onChange={(e) => setPassword(e.target.value)}
         disabled={busy || cooldown > 0}
       />
-      <AnimatePresence>
-        {error && (
-          <motion.p
-            className="vault-error"
-            initial={{ opacity: 0, y: -4 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0 }}
-          >
-            {error}
-          </motion.p>
-        )}
-      </AnimatePresence>
+      <SoftReveal show={!!error}>
+        <p className="vault-error" role="alert">{error}</p>
+      </SoftReveal>
       <button className="vault-btn" type="submit" disabled={busy || cooldown > 0 || !password}>
         {busy ? <><GlobeLoader size={15} /> Unlocking…</> : cooldown > 0 ? `Wait ${cooldown}s` : 'Unlock'}
       </button>
@@ -170,6 +172,9 @@ function SetupForm({ onDone, onSkip }: { onDone: () => void; onSkip: () => void 
 
   const strength = passwordStrength(password);
   const ready = password.length >= 8 && password === confirm && ack && !busy;
+  const [confirmLeft, setConfirmLeft] = useState(false);
+  // Not on the first letter: once they stop matching for real, or the field is left.
+  const mismatch = !!confirm && confirm !== password && (confirmLeft || !password.startsWith(confirm));
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
@@ -190,7 +195,7 @@ function SetupForm({ onDone, onSkip }: { onDone: () => void; onSkip: () => void 
 
   if (!choosing) {
     return (
-      <>
+      <div key="intro" className="vault-step m-fade">
         <h1 className="vault-title"><ShieldCheck size={18} /> Encrypt your data</h1>
         <p className="vault-hint">
           Set a password and everything in <code>data/</code> — chats, group chats, characters,
@@ -202,12 +207,12 @@ function SetupForm({ onDone, onSkip }: { onDone: () => void; onSkip: () => void 
           Not now — keep data unencrypted
         </button>
         <p className="vault-fineprint">You can turn this on later from Security in the sidebar.</p>
-      </>
+      </div>
     );
   }
 
   return (
-    <form onSubmit={submit}>
+    <form key="choose" className="vault-step m-fade" onSubmit={submit}>
       <h1 className="vault-title"><ShieldCheck size={18} /> Choose a password</h1>
       <p className="vault-hint">
         Long beats complicated. Four or five unrelated words are far harder to crack than
@@ -218,18 +223,24 @@ function SetupForm({ onDone, onSkip }: { onDone: () => void; onSkip: () => void 
         type="password"
         autoComplete="new-password"
         placeholder="New password"
+        aria-label="New password"
         value={password}
         onChange={(e) => setPassword(e.target.value)}
         autoFocus
       />
-      {password && (
-        <div className="vault-strength">
-          <div className="vault-strength-track">
-            <div className={`vault-strength-bar s${strength.score}`} style={{ width: `${(strength.score + 1) * 20}%` }} />
-          </div>
-          <span>{strength.label}</span>
+      {/* Always present, so the first keystroke does not move anything. */}
+      <div className="vault-strength" aria-live="polite">
+        <div className="vault-strength-track">
+          <div
+            className={`vault-strength-bar s${strength.score}`}
+            style={{ width: password ? `${(strength.score + 1) * 20}%` : 0 }}
+          />
         </div>
-      )}
+        <span className="m-stack vault-strength-label">
+          <span data-off={password.length >= 8 ? '' : undefined}>At least 8 characters</span>
+          <span data-off={password.length >= 8 ? undefined : ''}><Check size={12} /> {strength.label}</span>
+        </span>
+      </div>
       <input
         className="vault-input"
         type="password"
@@ -237,13 +248,20 @@ function SetupForm({ onDone, onSkip }: { onDone: () => void; onSkip: () => void 
         placeholder="Confirm password"
         value={confirm}
         onChange={(e) => setConfirm(e.target.value)}
+        onBlur={() => setConfirmLeft(true)}
+        aria-label="Confirm password"
+        aria-invalid={mismatch}
       />
-      {confirm && confirm !== password && <p className="vault-error">Passwords don't match.</p>}
+      <SoftReveal show={mismatch}>
+        <p className="vault-error" role="alert">Passwords don't match.</p>
+      </SoftReveal>
       <label className="vault-check">
         <input type="checkbox" checked={ack} onChange={(e) => setAck(e.target.checked)} />
         <span>I understand there is no recovery — if I lose this password, the data is gone for good.</span>
       </label>
-      {error && <p className="vault-error">{error}</p>}
+      <SoftReveal show={!!error}>
+        <p className="vault-error" role="alert">{error}</p>
+      </SoftReveal>
       <button className="vault-btn" type="submit" disabled={!ready}>
         {busy ? <><GlobeLoader size={15} /> Encrypting your data…</> : 'Encrypt and continue'}
       </button>

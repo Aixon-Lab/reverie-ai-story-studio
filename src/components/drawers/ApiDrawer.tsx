@@ -10,6 +10,9 @@ import { useApp } from '../../store';
 import { DrawerHeader } from './DrawerHost';
 import { GlobeLoader } from '../GlobeLoader';
 import { EmbeddingSettings } from '../EmbeddingSettings';
+import { SoftReveal } from '../SoftReveal';
+import { useMergedSave } from '../../lib/useMergedSave';
+import { DraftInput, useStatus } from './drawerKit';
 
 const TEXT_PROVIDERS = [
   { id: 'openrouter', label: 'OpenRouter', defaultModel: 'anthropic/claude-sonnet-4.5' },
@@ -24,19 +27,23 @@ export function ApiDrawer({ onClose }: { onClose: () => void }) {
   const [keyInput, setKeyInput] = useState('');
   const [imageKey, setImageKey] = useState('');
   const [catalog, setCatalog] = useState<Record<string, { label: string; models: string[] }>>({});
-  const [status, setStatus] = useState('');
+  const [status, show] = useStatus();
+  const [catalogError, setCatalogError] = useState(false);
+  const [savingKey, setSavingKey] = useState('');
   const [textCatalogKey, setTextCatalogKey] = useState(0);
   const [imageCatalogKey, setImageCatalogKey] = useState(0);
   const pinned: PinnedModel[] = settings?.pinnedModels ?? [];
 
   /** One writer for the list, so the cap cannot be bypassed by a caller. */
-  async function savePins(next: PinnedModel[]) {
-    await saveSettings({ pinnedModels: next.slice(0, MAX_PINNED_MODELS) });
+  async function savePins(change: (current: PinnedModel[]) => PinnedModel[]) {
+    await saveSettings((s) => ({ pinnedModels: change(s.pinnedModels ?? []).slice(0, MAX_PINNED_MODELS) }));
   }
 
-  useEffect(() => {
-    api.imageCatalog().then(setCatalog).catch(() => {});
-  }, []);
+  function loadCatalog() {
+    setCatalogError(false);
+    api.imageCatalog().then(setCatalog).catch(() => setCatalogError(true));
+  }
+  useEffect(() => { loadCatalog(); }, []);
 
   if (!settings) {
     return (
@@ -54,14 +61,28 @@ export function ApiDrawer({ onClose }: { onClose: () => void }) {
   const imageKeyName = settings.imageConnection.provider ? `image.${settings.imageConnection.provider}.apiKey` : '';
   const hasImageKey = Boolean(imageKeyName && secretKeys.includes(imageKeyName));
 
-  async function flash(msg: string) {
-    setStatus(msg);
-    setTimeout(() => setStatus(''), 1600);
+  type Conn = typeof settings & object;
+  /** Spread from the settings in force when the save is sent, never from this render. */
+  const saveText = (patch: Partial<Conn['textConnection']>) =>
+    saveSettings((s) => ({ textConnection: { ...s.textConnection, ...patch } }));
+
+  async function saveKey(name: string, value: string, done: () => void, ok: string) {
+    setSavingKey(name);
+    try {
+      await api.setSecret(name, value);
+      done();
+      await loadAll();
+      show({ text: ok });
+    } catch (err: any) {
+      show({ text: err?.message || 'Could not save the key.', tone: 'error' });
+    } finally {
+      setSavingKey('');
+    }
   }
 
   return (
     <>
-      <DrawerHeader title="API Connections" onClose={onClose} />
+      <DrawerHeader title="API Connections" onClose={onClose} status={status} />
       <div className="drawer-body">
         <p className="t-section" style={{ marginBottom: 10 }}>Text LLM</p>
         <label className="field-label">Provider</label>
@@ -71,20 +92,16 @@ export function ApiDrawer({ onClose }: { onClose: () => void }) {
           onChange={(e) => {
             const provider = e.target.value as typeof settings.textConnection.provider;
             const def = TEXT_PROVIDERS.find((p) => p.id === provider)?.defaultModel ?? '';
-            void saveSettings({
-              textConnection: {
-                ...settings.textConnection,
-                provider,
-                model: def || settings.textConnection.model,
-              },
-            });
+            void saveSettings((s) => ({
+              textConnection: { ...s.textConnection, provider, model: def || s.textConnection.model },
+            }));
           }}
         >
           {TEXT_PROVIDERS.map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}
         </select>
 
         {/* Pins first: the fastest path through this drawer is "switch back". */}
-        {pinned.length > 0 && (
+        <SoftReveal show={pinned.length > 0}>
           <div className="pinned-models">
             <label className="field-label">Pinned · one click in the chat header</label>
             <div className="pinned-models-row">
@@ -97,13 +114,10 @@ export function ApiDrawer({ onClose }: { onClose: () => void }) {
                       type="button"
                       className="pinned-model-use"
                       title={`Use ${p.model}${p.reasoningEffort ? ` · ${p.reasoningEffort}` : ''}`}
-                      onClick={() => void saveSettings({
-                        textConnection: {
-                          ...settings.textConnection,
-                          provider: p.provider,
-                          model: p.model,
-                          reasoningEffort: p.reasoningEffort ?? null,
-                        },
+                      onClick={() => void saveText({
+                        provider: p.provider,
+                        model: p.model,
+                        reasoningEffort: p.reasoningEffort ?? null,
                       })}
                     >
                       {shortModelName(p.model, p.label)}
@@ -114,7 +128,7 @@ export function ApiDrawer({ onClose }: { onClose: () => void }) {
                       className="pinned-model-x"
                       title="Unpin"
                       aria-label={`Unpin ${p.model}`}
-                      onClick={() => void savePins(pinned.filter((x) => !(x.provider === p.provider && x.model === p.model)))}
+                      onClick={() => void savePins((list) => list.filter((x) => !(x.provider === p.provider && x.model === p.model)))}
                     >
                       ×
                     </button>
@@ -123,7 +137,7 @@ export function ApiDrawer({ onClose }: { onClose: () => void }) {
               })}
             </div>
           </div>
-        )}
+        </SoftReveal>
 
         <label className="field-label" style={{ marginTop: 12 }}>Model</label>
         <ModelPicker
@@ -132,9 +146,7 @@ export function ApiDrawer({ onClose }: { onClose: () => void }) {
           value={settings.textConnection.model}
           refreshKey={textCatalogKey + (hasKey ? 1 : 0)}
           effort={settings.textConnection.reasoningEffort ?? null}
-          onEffortChange={(reasoningEffort) => void saveSettings({
-            textConnection: { ...settings.textConnection, reasoningEffort },
-          })}
+          onEffortChange={(reasoningEffort) => void saveText({ reasoningEffort })}
           isPinned={(id) => pinned.some(
             (p) => p.provider === settings.textConnection.provider && p.model === id,
           )}
@@ -143,12 +155,12 @@ export function ApiDrawer({ onClose }: { onClose: () => void }) {
             const provider = settings.textConnection.provider;
             const already = pinned.some((p) => p.provider === provider && p.model === m.id);
             if (already) {
-              void savePins(pinned.filter((p) => !(p.provider === provider && p.model === m.id)));
+              void savePins((list) => list.filter((p) => !(p.provider === provider && p.model === m.id)));
               return;
             }
             if (pinned.length >= MAX_PINNED_MODELS) return;
-            void savePins([
-              ...pinned,
+            void savePins((list) => [
+              ...list,
               {
                 provider,
                 model: m.id,
@@ -160,9 +172,9 @@ export function ApiDrawer({ onClose }: { onClose: () => void }) {
               },
             ]);
           }}
-          onChange={(model, info) => void saveSettings({
+          onChange={(model, info) => void saveSettings((s) => ({
             textConnection: {
-              ...settings.textConnection,
+              ...s.textConnection,
               model,
               /**
                * A stored effort is meaningless on a model that does not accept
@@ -170,14 +182,14 @@ export function ApiDrawer({ onClose }: { onClose: () => void }) {
                * levels — so switching model clears it unless the level survives.
                */
               reasoningEffort: (() => {
-                const cur = settings.textConnection.reasoningEffort;
+                const cur = s.textConnection.reasoningEffort;
                 if (!cur) return null;
                 const levels = info?.reasoning?.supportedEfforts;
                 if (!info) return cur; // typed a custom id: leave the user's setting alone
                 return levels?.includes(cur) ? cur : null;
               })(),
             },
-          })}
+          }))}
         />
 
         <ZdrNotice
@@ -185,30 +197,25 @@ export function ApiDrawer({ onClose }: { onClose: () => void }) {
           baseUrl={settings.textConnection.baseUrl}
         />
 
-        {(settings.textConnection.provider === 'custom' || settings.textConnection.provider === 'openrouter') && (
-          <>
-            <label className="field-label" style={{ marginTop: 12 }}>Base URL</label>
-            <input
-              className="input"
-              value={settings.textConnection.baseUrl ?? ''}
-              onChange={(e) => void saveSettings({ textConnection: { ...settings.textConnection, baseUrl: e.target.value } })}
-              placeholder="https://…"
-            />
-          </>
-        )}
+        <SoftReveal show={settings.textConnection.provider === 'custom' || settings.textConnection.provider === 'openrouter'}>
+          <label className="field-label" style={{ marginTop: 12 }}>Base URL</label>
+          {/* Saved on blur, Enter and close: a half-typed address is never sent. */}
+          <DraftInput
+            value={settings.textConnection.baseUrl ?? ''}
+            onCommit={(baseUrl) => saveText({ baseUrl })}
+            placeholder="https://…"
+          />
+        </SoftReveal>
 
         <label className="field-label" style={{ marginTop: 12 }}>
           API Key {hasKey ? <span style={{ color: 'var(--accent)' }}>· set</span> : <span style={{ color: 'var(--danger)' }}>· missing</span>}
         </label>
         <div style={{ display: 'flex', gap: 8 }}>
           <input className="input" type="password" placeholder={hasKey ? '••••••••' : 'Paste key'} value={keyInput} onChange={(e) => setKeyInput(e.target.value)} />
-          <button className="btn btn-secondary btn-sm" disabled={!keyInput} onClick={async () => {
-            await api.setSecret(textKeyName, keyInput);
-            setKeyInput('');
-            await loadAll();
-            setTextCatalogKey((n) => n + 1);
-            flash('Key saved');
-          }}>Save</button>
+          <button className="btn btn-secondary btn-sm" disabled={!keyInput || !!savingKey}
+            onClick={() => void saveKey(textKeyName, keyInput, () => { setKeyInput(''); setTextCatalogKey((n) => n + 1); }, 'Key saved')}>
+            <span className="m-stack"><span data-off={savingKey === textKeyName || undefined}>Save</span><span data-off={savingKey !== textKeyName || undefined}>Saving…</span></span>
+          </button>
         </div>
 
         {/*
@@ -249,25 +256,31 @@ export function ApiDrawer({ onClose }: { onClose: () => void }) {
           onChange={(e) => {
             const provider = (e.target.value || null) as typeof settings.imageConnection.provider;
             const models = provider ? catalog[provider]?.models ?? [] : [];
-            void saveSettings({
-              imageConnection: { provider, model: models[0] ?? '', baseUrl: settings.imageConnection.baseUrl },
-            });
+            void saveSettings((s) => ({
+              imageConnection: { provider, model: models[0] ?? '', baseUrl: s.imageConnection.baseUrl },
+            }));
           }}
         >
           <option value="">None (prompt card fallback)</option>
           {Object.entries(catalog).map(([id, c]) => <option key={id} value={id}>{c.label}</option>)}
         </select>
-        {settings.imageConnection.provider && (
-          <>
+        <SoftReveal show={catalogError}>
+          <p className="t-caption drawer-error" role="alert">
+            Could not load the image providers.
+            <button type="button" className="btn btn-ghost btn-sm" onClick={loadCatalog}>Retry</button>
+          </p>
+        </SoftReveal>
+        <SoftReveal show={!!settings.imageConnection.provider}>
+          {settings.imageConnection.provider && <>
             <label className="field-label" style={{ marginTop: 12 }}>Model</label>
             <ModelPicker
               provider={settings.imageConnection.provider}
               kind="image"
               value={settings.imageConnection.model}
               refreshKey={imageCatalogKey + (hasImageKey ? 1 : 0)}
-              onChange={(model) => void saveSettings({
-                imageConnection: { ...settings.imageConnection, model },
-              })}
+              onChange={(model) => void saveSettings((s) => ({
+                imageConnection: { ...s.imageConnection, model },
+              }))}
             />
             <ZdrNotice
               provider={settings.imageConnection.provider}
@@ -278,20 +291,15 @@ export function ApiDrawer({ onClose }: { onClose: () => void }) {
             </label>
             <div style={{ display: 'flex', gap: 8 }}>
               <input className="input" type="password" value={imageKey} onChange={(e) => setImageKey(e.target.value)} placeholder="Paste key" />
-              <button className="btn btn-secondary btn-sm" disabled={!imageKey || !imageKeyName} onClick={async () => {
-                await api.setSecret(imageKeyName, imageKey);
-                setImageKey('');
-                await loadAll();
-                setImageCatalogKey((n) => n + 1);
-                flash('Image key saved');
-              }}>Save</button>
+              <button className="btn btn-secondary btn-sm" disabled={!imageKey || !imageKeyName || !!savingKey}
+                onClick={() => void saveKey(imageKeyName, imageKey, () => { setImageKey(''); setImageCatalogKey((n) => n + 1); }, 'Image key saved')}>
+                <span className="m-stack"><span data-off={savingKey === imageKeyName || undefined}>Save</span><span data-off={savingKey !== imageKeyName || undefined}>Saving…</span></span>
+              </button>
             </div>
-          </>
-        )}
+          </>}
+        </SoftReveal>
 
         <LocalVisionSection />
-
-        {status && <p className="t-caption" style={{ marginTop: 14, color: 'var(--accent)' }}>{status}</p>}
       </div>
     </>
   );
@@ -370,7 +378,7 @@ export function DecisionSettings() {
           </em>
         </span>
       </label>
-      {enabled && (
+      <SoftReveal show={enabled}>
         <div className="mind-chips" role="radiogroup" aria-label="Decision model" style={{ marginTop: 8 }}>
           {DECISION_CHOICES.map(([id, name, hint]) => (
             <button
@@ -387,7 +395,7 @@ export function DecisionSettings() {
             </button>
           ))}
         </div>
-      )}
+      </SoftReveal>
       <p id="decision-connection" className="t-caption" style={{ marginTop: 8 }}>
         {hasKey
           ? 'Uses your saved OpenRouter API key, regardless of your reply model.'
@@ -396,7 +404,7 @@ export function DecisionSettings() {
         sent when none is verified. Unavailable or uncertain decisions fall back automatically.
       </p>
       {enabled && (
-        <p className="t-caption" role="status" style={{ marginTop: 8 }}>
+        <p className="t-caption drawer-reserve" role="status" style={{ marginTop: 8 }}>
           {statusError ? `${label} status is temporarily unavailable.`
             : !status ? `Loading ${label} status...`
               : status.state === 'ready' ? `${label} is available.`
@@ -410,8 +418,8 @@ export function DecisionSettings() {
           </>}
         </p>
       )}
-      {saving && <p className="t-caption" role="status">Saving decision settings...</p>}
-      {error && <p className="t-caption" role="alert" style={{ color: 'var(--danger)' }}>{error}</p>}
+      <SoftReveal show={saving}><p className="t-caption" role="status">Saving decision settings...</p></SoftReveal>
+      <SoftReveal show={!!error}><p className="t-caption" role="alert" style={{ color: 'var(--danger)' }}>{error}</p></SoftReveal>
     </div>
   );
 }
@@ -428,16 +436,33 @@ function LocalVisionSection() {
   const { settings, saveSettings } = useApp();
   const [probe, setProbe] = useState<Awaited<ReturnType<typeof api.localVisionStatus>> | null>(null);
   const [checking, setChecking] = useState(false);
+  const [starting, setStarting] = useState(false);
+  const [visionError, setVisionError] = useState('');
 
   const lv = settings?.localVision
     ?? { enabled: true, strict: true, maxEdge: 448, idleUnloadMs: 600_000 };
+
+  const saveVision = (patch: Partial<typeof lv>) =>
+    saveSettings((s) => ({ localVision: { ...lv, ...s.localVision, ...patch } }));
+
+  // The slider follows the hand; one save goes out when it stops.
+  const [edge, setEdge] = useState<number | null>(null);
+  const saveEdge = useMergedSave<{ maxEdge: number }>(async ({ maxEdge }) => {
+    try {
+      await saveVision({ maxEdge });
+      setEdge((e) => (e === maxEdge ? null : e));
+    } catch {
+      /* the header shows it; the slider keeps the chosen value */
+    }
+  });
 
   async function check() {
     setChecking(true);
     try {
       setProbe(await api.localVisionStatus());
+      setVisionError('');
     } catch {
-      setProbe(null);
+      setVisionError('Could not check the local model.');
     } finally {
       setChecking(false);
     }
@@ -461,7 +486,7 @@ function LocalVisionSection() {
         <input
           type="checkbox"
           checked={lv.enabled}
-          onChange={(e) => void saveSettings({ localVision: { ...lv, enabled: e.target.checked } })}
+          onChange={(e) => void saveVision({ enabled: e.target.checked })}
         />
         <span>
           <b>Describe images on this device</b>
@@ -474,7 +499,7 @@ function LocalVisionSection() {
           type="checkbox"
           checked={lv.strict}
           disabled={!lv.enabled}
-          onChange={(e) => void saveSettings({ localVision: { ...lv, strict: e.target.checked } })}
+          onChange={(e) => void saveVision({ strict: e.target.checked })}
         />
         <span>
           <b>Strict — never fall back to a cloud vision model</b>
@@ -491,15 +516,15 @@ function LocalVisionSection() {
       </p>
 
       <label className="field-label" style={{ marginTop: 12 }}>
-        Image detail — {lv.maxEdge}px
+        Image detail — {edge ?? lv.maxEdge}px
       </label>
       <Range
         min={320}
         max={768}
         step={64}
-        value={lv.maxEdge}
+        value={edge ?? lv.maxEdge}
         disabled={!lv.enabled}
-        onChange={(e) => void saveSettings({ localVision: { ...lv, maxEdge: Number(e.target.value) } })}
+        onChange={(e) => { setEdge(Number(e.target.value)); saveEdge({ maxEdge: Number(e.target.value) }); }}
       />
       <p className="t-caption" style={{ color: 'var(--ink-muted)' }}>
         Cost scales with area, steeply. 448px scans in seconds; 768px can take minutes and rarely
@@ -513,7 +538,19 @@ function LocalVisionSection() {
         {probe && !(probe.engineReady && probe.weightsReady) && (
           <button
             className="btn btn-secondary btn-sm"
-            onClick={async () => { await api.localVisionWarmup(); void check(); }}
+            disabled={starting || phase === 'engine' || phase === 'weights'}
+            onClick={async () => {
+              setStarting(true);
+              setVisionError('');
+              try {
+                await api.localVisionWarmup();
+                await check();
+              } catch (err: any) {
+                setVisionError(err?.message || 'Could not start the download.');
+              } finally {
+                setStarting(false);
+              }
+            }}
           >
             Download now (~{probe.approxDownloadMb} MB)
           </button>
@@ -525,15 +562,17 @@ function LocalVisionSection() {
         )}
       </div>
 
-      {(phase === 'engine' || phase === 'weights') && (
-        <p className="t-caption" style={{ marginTop: 10 }}>
+      <SoftReveal show={!!visionError}><p className="t-caption drawer-error" role="alert">{visionError}</p></SoftReveal>
+
+      <SoftReveal show={phase === 'engine' || phase === 'weights'}>
+        <p className="t-caption" style={{ paddingTop: 10 }}>
           <GlobeLoader size={13} />{' '}
           Downloading {probe?.progress?.file ?? (phase === 'engine' ? 'engine' : 'model')}…{' '}
           {probe?.progress?.receivedMb != null
             ? `${probe.progress.receivedMb}${probe.progress.totalMb ? ` / ${probe.progress.totalMb}` : ''} MB`
             : ''}
         </p>
-      )}
+      </SoftReveal>
 
       {probe?.progress?.phase === 'error' && (
         <p className="t-caption" style={{ marginTop: 10, color: 'var(--danger, #c00)' }}>
@@ -563,7 +602,8 @@ function BackgroundModel({
   conn: TextConnection | null;
   onChange: (conn: TextConnection | null) => void;
 }) {
-  const enabled = !!conn?.model?.trim();
+  // On as soon as the block exists, so the switch does not spring back before a model is picked.
+  const enabled = !!conn;
   const provider = conn?.provider ?? 'openrouter';
 
   return (
@@ -580,8 +620,8 @@ function BackgroundModel({
         </span>
       </label>
 
-      {conn && (
-        <div className="bg-model-fields">
+      <SoftReveal show={!!conn}>
+        {conn && <div className="bg-model-fields">
           <select
             className="input"
             value={conn.provider}
@@ -596,8 +636,8 @@ function BackgroundModel({
             onChange={(model) => onChange({ ...conn, model })}
           />
           <ZdrNotice provider={conn.provider} baseUrl={conn.baseUrl} />
-        </div>
-      )}
+        </div>}
+      </SoftReveal>
     </div>
   );
 }
@@ -615,9 +655,8 @@ function ZdrNotice({ provider, baseUrl }: { provider: string; baseUrl?: string }
   // `custom` connection aimed at OpenRouter is covered and says so.
   const isOpenRouter =
     provider === 'openrouter' || /(^|\.)openrouter\.ai/i.test(baseUrl ?? '');
-  if (!isOpenRouter) return null;
-
   return (
+    <SoftReveal show={isOpenRouter}>
     <div className="zdr-notice">
       <span className="zdr-badge">ZDR enforced</span>
       <p className="t-caption">
@@ -631,5 +670,6 @@ function ZdrNotice({ provider, baseUrl }: { provider: string; baseUrl?: string }
         another model rather than turning this off; it cannot be turned off.
       </p>
     </div>
+    </SoftReveal>
   );
 }

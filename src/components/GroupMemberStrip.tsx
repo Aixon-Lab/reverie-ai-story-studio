@@ -9,8 +9,9 @@ import type { CharacterCard } from '@shared/types';
 import { useApp } from '../store';
 import { Avatar } from './Avatar';
 import { GlobeLoader } from './GlobeLoader';
+import { fade, spring } from '../lib/motion';
+import { smoothHeight } from './motion/smoothHeight';
 
-const EASE = [0.22, 1, 0.36, 1] as const;
 const POPOVER_WIDTH = 300;
 const POPOVER_MAX_H = 360;
 const POPOVER_GAP = 8;
@@ -95,6 +96,9 @@ export function GroupMemberStrip({
   const [open, setOpen] = useState(false);
   const [q, setQ] = useState('');
   const [loadingPool, setLoadingPool] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
+  /** Name being added: one at a time, so a quick second pick cannot overwrite the first. */
+  const [adding, setAdding] = useState('');
   const [pos, setPos] = useState<PopoverPos | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
   const addBtnRef = useRef<HTMLButtonElement>(null);
@@ -137,15 +141,42 @@ export function GroupMemberStrip({
     const btn = addBtnRef.current;
     if (btn) setPos(placeAddPopover(btn, preferRight));
     setOpen(true);
+    await refreshPool();
+  }
+
+  async function refreshPool() {
     setLoadingPool(true);
+    setLoadFailed(false);
     try {
       await refreshCharacters();
     } catch {
-      /* keep cached list */
+      setLoadFailed(true); // the cached list, if any, stays
     } finally {
       setLoadingPool(false);
     }
   }
+
+  async function add(c: CharacterCard) {
+    closePicker();
+    setAdding(c.name);
+    try {
+      await onAdd(c);
+    } catch {
+      /* the host reports the failure */
+    } finally {
+      setAdding('');
+    }
+  }
+
+  /** The popover's height follows its list; framer still needs its own ref. */
+  const attachPopover = useCallback((el: HTMLDivElement | null) => {
+    popoverRef.current = el;
+    const stop = smoothHeight(el);
+    return () => {
+      stop?.();
+      popoverRef.current = null;
+    };
+  }, []);
 
   useEffect(() => {
     if (!open) return;
@@ -188,7 +219,8 @@ export function GroupMemberStrip({
           return (
             <div
               key={m.id}
-              className={`member-strip-item${muted ? ' is-muted' : ''}${isYou ? ' is-you' : ''}`}
+              data-member={m.id}
+              className={`member-strip-item m-fade${muted ? ' is-muted' : ''}${isYou ? ' is-you' : ''}`}
               style={{ marginLeft: i === 0 ? 0 : overlap, zIndex: members.length - i }}
               role="listitem"
             >
@@ -232,8 +264,10 @@ export function GroupMemberStrip({
             type="button"
             className={`member-strip-add${open ? ' is-open' : ''}`}
             style={{ width: addSize, height: addSize }}
-            title={addLabel}
+            title={adding ? `Adding ${adding}…` : addLabel}
             aria-label={addLabel}
+            aria-busy={!!adding || undefined}
+            disabled={!!adding}
             aria-expanded={open}
             aria-haspopup="dialog"
             onClick={() => {
@@ -241,7 +275,9 @@ export function GroupMemberStrip({
               else void openPicker();
             }}
           >
-            <Plus size={Math.round(addSize * 0.42)} strokeWidth={2.25} />
+            {adding
+              ? <GlobeLoader size={Math.round(addSize * 0.42)} title={`Adding ${adding}`} />
+              : <Plus size={Math.round(addSize * 0.42)} strokeWidth={2.25} />}
           </button>
         </div>
       </div>
@@ -252,14 +288,14 @@ export function GroupMemberStrip({
             {open && pos && (
               <motion.div
                 key="member-add-popover"
-                ref={popoverRef}
+                ref={attachPopover}
                 className="member-add-popover"
                 role="dialog"
                 aria-label="Add group member"
                 initial={{ opacity: 0, y: -8, scale: 0.96 }}
                 animate={{ opacity: 1, y: 0, scale: 1 }}
-                exit={{ opacity: 0, y: -6, scale: 0.98 }}
-                transition={{ duration: 0.18, ease: EASE }}
+                exit={{ opacity: 0, y: -6, scale: 0.98, transition: fade.fast }}
+                transition={spring.quick}
                 style={{
                   top: pos.top,
                   bottom: pos.bottom,
@@ -286,7 +322,12 @@ export function GroupMemberStrip({
                     </p>
                   ) : available.length === 0 ? (
                     <p className="t-caption member-add-empty">
-                      {livePool.length === 0
+                      {loadFailed && livePool.length === 0 ? (
+                        <>
+                          The library could not be loaded.{' '}
+                          <button type="button" className="btn btn-ghost btn-sm" onClick={() => void refreshPool()}>Retry</button>
+                        </>
+                      ) : livePool.length === 0
                         ? 'No characters on the platform yet. Import a card first.'
                         : livePool.length === memberIds.size
                           ? 'Every character is already in this group.'
@@ -298,10 +339,7 @@ export function GroupMemberStrip({
                         key={c.id}
                         type="button"
                         className="member-add-row"
-                        onClick={() => {
-                          void onAdd(c);
-                          closePicker();
-                        }}
+                        onClick={() => void add(c)}
                       >
                         <Avatar src={c.avatar} name={c.name} size={32} shape="square" interactive={false} />
                         <span className="member-add-meta">

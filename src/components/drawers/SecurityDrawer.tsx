@@ -5,43 +5,73 @@ import { GlobeLoader } from '../GlobeLoader';
 import { api, notifyVaultLocked, type VaultStatus } from '../../api';
 import { passwordStrength } from '../../lib/passwordStrength';
 import { DrawerHeader } from './DrawerHost';
+import { SoftReveal } from '../SoftReveal';
 
 const AUTO_LOCK_CHOICES = [0, 5, 15, 30, 60, 240];
 
 export function SecurityDrawer({ onClose }: { onClose: () => void }) {
   const [status, setStatus] = useState<VaultStatus | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [note, setNote] = useState('');
-  const [error, setError] = useState('');
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [busy, setBusy] = useState('');
+  const [result, setResult] = useState<{ key: string; text: string; failed: boolean } | null>(null);
 
-  useEffect(() => {
-    api.vault.status().then(setStatus).catch(() => setStatus(null));
-  }, []);
+  /** A failed refresh keeps the last known state rather than claiming "off". */
+  async function refresh() {
+    setLoadFailed(false);
+    try {
+      setStatus(await api.vault.status());
+    } catch {
+      setLoadFailed(true);
+    }
+  }
+  useEffect(() => { void refresh(); }, []);
 
   const encrypted = status?.state === 'unlocked';
 
-  async function refresh() {
-    setStatus(await api.vault.status().catch(() => null));
-  }
-
-  async function run(fn: () => Promise<string>) {
-    setBusy(true);
-    setError('');
-    setNote('');
+  const run: Run = async (key, fn) => {
+    // The last outcome stays until the new one arrives, so the form does not close and reopen.
+    setBusy(key);
     try {
-      setNote(await fn());
+      const text = await fn();
       await refresh();
+      setResult({ key, text, failed: false });
     } catch (err: any) {
-      setError(err?.message || 'Something went wrong.');
+      setResult({ key, text: err?.message || 'Something went wrong.', failed: true });
     } finally {
-      setBusy(false);
+      setBusy('');
     }
+  };
+
+  /** The outcome shows beside the control that caused it. */
+  const note = (key: string, failedOnly = false) => {
+    const mine = result && result.key === key && (result.failed || !failedOnly) ? result : null;
+    return (
+      <SoftReveal show={!!mine}>
+        {mine && <p className={mine.failed ? 'vault-error' : 'sec-note'} role={mine.failed ? 'alert' : 'status'}>{mine.text}</p>}
+      </SoftReveal>
+    );
+  };
+
+  if (!status) {
+    return (
+      <>
+        <DrawerHeader title="Security" onClose={onClose} />
+        <div className="drawer-body">
+          {loadFailed ? (
+            <p className="t-caption drawer-error" role="alert">
+              Could not check whether encryption is on.
+              <button type="button" className="btn btn-ghost btn-sm" onClick={() => void refresh()}>Retry</button>
+            </p>
+          ) : <p className="t-caption drawer-loading"><GlobeLoader size={14} /> Checking encryption…</p>}
+        </div>
+      </>
+    );
   }
 
   return (
     <>
       <DrawerHeader title="Security" onClose={onClose} />
-      <div className="drawer-body">
+      <div className="drawer-body m-fade">
         <div className={`sec-status ${encrypted ? 'is-on' : 'is-off'}`}>
           {encrypted ? <ShieldCheck size={18} /> : <ShieldAlert size={18} />}
           <div>
@@ -54,44 +84,73 @@ export function SecurityDrawer({ onClose }: { onClose: () => void }) {
           </div>
         </div>
 
-        {error && <p className="vault-error">{error}</p>}
-        {note && <p className="sec-note">{note}</p>}
+        {/* Turning encryption on or off swaps every section, so its outcome stays up here. */}
+        {result && !result.failed && (result.key === 'on' || result.key === 'off') && <p className="sec-note m-rise" role="status">{result.text}</p>}
 
         {encrypted ? (
           <>
             <ChangePassword busy={busy} run={run} />
+            {note('password')}
             <AutoLock status={status} busy={busy} run={run} />
+            {note('autolock')}
             <section className="sec-section">
               <h3 className="sec-h">Lock now</h3>
               <p className="t-caption">Drops the key from memory immediately. You'll need the password again.</p>
               <button
                 className="btn"
-                disabled={busy}
-                onClick={async () => {
+                disabled={!!busy}
+                onClick={() => run('lock', async () => {
                   await api.vault.lock();
                   notifyVaultLocked();
-                }}
+                  return 'Locked.';
+                })}
               >
                 <Lock size={15} /> Lock Reverie
               </button>
+              {note('lock')}
             </section>
             <TurnOff busy={busy} run={run} />
+            {note('off', true)}
           </>
         ) : (
-          <TurnOn busy={busy} run={run} />
+          <>
+            <TurnOn busy={busy} run={run} />
+            {note('on', true)}
+          </>
         )}
       </div>
     </>
   );
 }
 
-type Run = (fn: () => Promise<string>) => Promise<void>;
+type Run = (key: string, fn: () => Promise<string>) => Promise<void>;
 
-function ChangePassword({ busy, run }: { busy: boolean; run: Run }) {
+/** Always holds its row, so the first keystroke does not move the form. */
+function Strength({ password }: { password: string }) {
+  const strength = passwordStrength(password);
+  return (
+    <div className="vault-strength" style={{ visibility: password ? 'visible' : 'hidden' }}>
+      <div className="vault-strength-track">
+        <div className={`vault-strength-bar s${strength.score}`} style={{ width: `${(strength.score + 1) * 20}%` }} />
+      </div>
+      <span>{strength.label || '\u00a0'}</span>
+    </div>
+  );
+}
+
+/** Says so once the two can no longer match, not on the first character. */
+function Mismatch({ password, confirm }: { password: string; confirm: string }) {
+  return (
+    <SoftReveal show={!!confirm && confirm !== password && !password.startsWith(confirm)}>
+      <p className="vault-error" role="alert">Passwords don't match.</p>
+    </SoftReveal>
+  );
+}
+
+function ChangePassword({ busy, run }: { busy: string; run: Run }) {
   const [current, setCurrent] = useState('');
   const [next, setNext] = useState('');
   const [confirm, setConfirm] = useState('');
-  const strength = passwordStrength(next);
   const ready = !!current && next.length >= 8 && next === confirm && next !== current && !busy;
 
   return (
@@ -104,22 +163,15 @@ function ChangePassword({ busy, run }: { busy: boolean; run: Run }) {
         value={current} onChange={(e) => setCurrent(e.target.value)} />
       <input className="input" type="password" autoComplete="new-password" placeholder="New password"
         value={next} onChange={(e) => setNext(e.target.value)} />
-      {next && (
-        <div className="vault-strength">
-          <div className="vault-strength-track">
-            <div className={`vault-strength-bar s${strength.score}`} style={{ width: `${(strength.score + 1) * 20}%` }} />
-          </div>
-          <span>{strength.label}</span>
-        </div>
-      )}
+      <Strength password={next} />
       <input className="input" type="password" autoComplete="new-password" placeholder="Confirm new password"
         value={confirm} onChange={(e) => setConfirm(e.target.value)} />
-      {confirm && confirm !== next && <p className="vault-error">Passwords don't match.</p>}
+      <Mismatch password={next} confirm={confirm} />
       <button
         className="btn btn-primary"
         disabled={!ready}
         onClick={() =>
-          run(async () => {
+          run('password', async () => {
             await api.vault.changePassword(current, next, confirm);
             setCurrent('');
             setNext('');
@@ -128,13 +180,13 @@ function ChangePassword({ busy, run }: { busy: boolean; run: Run }) {
           })
         }
       >
-        {busy ? <><GlobeLoader size={15} /> Working…</> : 'Change password'}
+        {busy === 'password' ? <><GlobeLoader size={15} /> Working…</> : 'Change password'}
       </button>
     </section>
   );
 }
 
-function AutoLock({ status, busy, run }: { status: VaultStatus | null; busy: boolean; run: Run }) {
+function AutoLock({ status, busy, run }: { status: VaultStatus | null; busy: string; run: Run }) {
   const mins = status?.autoLockMinutes ?? 0;
   return (
     <section className="sec-section">
@@ -145,9 +197,9 @@ function AutoLock({ status, busy, run }: { status: VaultStatus | null; busy: boo
           <button
             key={m}
             className={`chip ${mins === m ? 'active' : ''}`}
-            disabled={busy}
+            disabled={!!busy}
             onClick={() =>
-              run(async () => {
+              run('autolock', async () => {
                 await api.vault.setAutoLock(m);
                 return m ? `Auto-lock set to ${m} minutes.` : 'Auto-lock turned off.';
               })
@@ -161,11 +213,10 @@ function AutoLock({ status, busy, run }: { status: VaultStatus | null; busy: boo
   );
 }
 
-function TurnOn({ busy, run }: { busy: boolean; run: Run }) {
+function TurnOn({ busy, run }: { busy: string; run: Run }) {
   const [password, setPassword] = useState('');
   const [confirm, setConfirm] = useState('');
   const [ack, setAck] = useState(false);
-  const strength = passwordStrength(password);
   const ready = password.length >= 8 && password === confirm && ack && !busy;
 
   return (
@@ -177,16 +228,10 @@ function TurnOn({ busy, run }: { busy: boolean; run: Run }) {
       </p>
       <input className="input" type="password" autoComplete="new-password" placeholder="Password"
         value={password} onChange={(e) => setPassword(e.target.value)} />
-      {password && (
-        <div className="vault-strength">
-          <div className="vault-strength-track">
-            <div className={`vault-strength-bar s${strength.score}`} style={{ width: `${(strength.score + 1) * 20}%` }} />
-          </div>
-          <span>{strength.label}</span>
-        </div>
-      )}
+      <Strength password={password} />
       <input className="input" type="password" autoComplete="new-password" placeholder="Confirm password"
         value={confirm} onChange={(e) => setConfirm(e.target.value)} />
+      <Mismatch password={password} confirm={confirm} />
       <label className="vault-check">
         <input type="checkbox" checked={ack} onChange={(e) => setAck(e.target.checked)} />
         <span>I understand there is no recovery if I lose this password.</span>
@@ -195,7 +240,7 @@ function TurnOn({ busy, run }: { busy: boolean; run: Run }) {
         className="btn btn-primary"
         disabled={!ready}
         onClick={() =>
-          run(async () => {
+          run('on', async () => {
             const r = await api.vault.setup(password, confirm);
             setPassword('');
             setConfirm('');
@@ -204,23 +249,23 @@ function TurnOn({ busy, run }: { busy: boolean; run: Run }) {
           })
         }
       >
-        {busy ? <><GlobeLoader size={15} /> Encrypting…</> : 'Encrypt my data'}
+        {busy === 'on' ? <><GlobeLoader size={15} /> Encrypting…</> : 'Encrypt my data'}
       </button>
     </section>
   );
 }
 
-function TurnOff({ busy, run }: { busy: boolean; run: Run }) {
+function TurnOff({ busy, run }: { busy: string; run: Run }) {
   const [password, setPassword] = useState('');
   const [open, setOpen] = useState(false);
 
   return (
     <section className="sec-section sec-danger">
       <h3 className="sec-h">Turn off encryption</h3>
-      {!open ? (
+      <SoftReveal show={!open}>
         <button className="btn btn-ghost" onClick={() => setOpen(true)}>Decrypt everything…</button>
-      ) : (
-        <>
+      </SoftReveal>
+      <SoftReveal show={open}>
           <p className="t-caption">
             Writes every file back out as readable plaintext on this computer. Only do this if you
             want the data portable and unprotected.
@@ -229,9 +274,9 @@ function TurnOff({ busy, run }: { busy: boolean; run: Run }) {
             value={password} onChange={(e) => setPassword(e.target.value)} />
           <button
             className="btn btn-danger"
-            disabled={!password || busy}
+            disabled={!password || !!busy}
             onClick={() =>
-              run(async () => {
+              run('off', async () => {
                 const r = await api.vault.disable(password);
                 setPassword('');
                 setOpen(false);
@@ -239,10 +284,12 @@ function TurnOff({ busy, run }: { busy: boolean; run: Run }) {
               })
             }
           >
-            {busy ? <><GlobeLoader size={15} /> Decrypting…</> : 'Turn off encryption'}
+            {busy === 'off' ? <><GlobeLoader size={15} /> Decrypting…</> : 'Turn off encryption'}
           </button>
-        </>
-      )}
+          <button type="button" className="btn btn-ghost" disabled={!!busy} onClick={() => { setOpen(false); setPassword(''); }}>
+            Cancel
+          </button>
+      </SoftReveal>
     </section>
   );
 }

@@ -2,6 +2,8 @@
  *  `compact` = right-rail layout; default = chat overlay card. */
 import { useState } from 'react';
 import type { ChatMeta, DirectorState } from '@shared/types';
+import { GlobeLoader } from './GlobeLoader';
+import { SoftReveal } from './SoftReveal';
 
 const PREFER: { id: NonNullable<DirectorState['prefer']>; label: string }[] = [
   { id: 'pursue', label: 'Pursue' },
@@ -18,7 +20,8 @@ export function DirectorConsole({ meta, onSave, onNarrate, onGenesis, compact = 
   meta: ChatMeta;
   onSave: (d: DirectorState) => Promise<void>;
   onNarrate: () => void;
-  onGenesis?: (hint: string) => Promise<void>;
+  /** Resolves false when nothing was drafted, so the hint is kept. */
+  onGenesis?: (hint: string) => Promise<boolean | void>;
   compact?: boolean;
 }) {
   const [nudge, setNudge] = useState(meta.director?.nudge?.text ?? '');
@@ -28,6 +31,9 @@ export function DirectorConsole({ meta, onSave, onNarrate, onGenesis, compact = 
   const [prefer, setPrefer] = useState<DirectorState['prefer']>(meta.director?.prefer);
   const [genesisHint, setGenesisHint] = useState('');
   const [saved, setSaved] = useState(false);
+  const [applying, setApplying] = useState(false);
+  const [drafting, setDrafting] = useState(false);
+  const [error, setError] = useState('');
 
   async function apply() {
     const d: DirectorState = {
@@ -36,9 +42,31 @@ export function DirectorConsole({ meta, onSave, onNarrate, onGenesis, compact = 
       cutTo: cutTo.trim() || undefined,
       prefer,
     };
-    await onSave(d);
-    setSaved(true);
-    setTimeout(() => setSaved(false), 1500);
+    setApplying(true);
+    setError('');
+    try {
+      await onSave(d);
+      setSaved(true);
+      setTimeout(() => setSaved(false), 1500);
+    } catch (err: any) {
+      setError(`Not applied: ${err?.message ?? 'no connection'}. Try again.`);
+    } finally {
+      setApplying(false);
+    }
+  }
+
+  async function summon() {
+    const hint = genesisHint.trim();
+    if (!onGenesis || !hint || drafting) return;
+    setDrafting(true);
+    setError('');
+    try {
+      if ((await onGenesis(hint)) !== false) setGenesisHint('');
+    } catch (err: any) {
+      setError(`Genesis failed: ${err?.message ?? 'no connection'}.`);
+    } finally {
+      setDrafting(false);
+    }
   }
 
   const body = (
@@ -107,9 +135,16 @@ export function DirectorConsole({ meta, onSave, onNarrate, onGenesis, compact = 
           />
         </div>
       </div>
+      <SoftReveal show={!!error}>
+        <p className="t-caption chat-save-state is-danger" role="alert">{error}</p>
+      </SoftReveal>
       <div className="director-actions">
-        <button className="btn btn-primary btn-sm" onClick={apply}>
-          {saved ? 'Applied ✓' : 'Apply Direction'}
+        <button className="btn btn-primary btn-sm" disabled={applying} aria-busy={applying || undefined} onClick={() => void apply()}>
+          <span className="m-stack">
+            <span data-off={saved || applying ? true : undefined}>Apply Direction</span>
+            <span data-off={applying ? undefined : true}><GlobeLoader size={13} title="Applying" /></span>
+            <span data-off={saved && !applying ? undefined : true}>Applied ✓</span>
+          </span>
         </button>
         <button className="btn btn-secondary btn-sm" onClick={onNarrate}>
           Narrator Beat
@@ -126,11 +161,14 @@ export function DirectorConsole({ meta, onSave, onNarrate, onGenesis, compact = 
             />
             <button
               className="btn btn-secondary btn-sm"
-              disabled={!genesisHint.trim()}
-              onClick={() => onGenesis(genesisHint.trim())}
+              disabled={!genesisHint.trim() || drafting}
+              onClick={() => void summon()}
               title="Draft a new character into the scene (Genesis)"
             >
-              Genesis
+              <span className="m-stack">
+                <span data-off={drafting ? true : undefined}>Genesis</span>
+                <span data-off={drafting ? undefined : true}><GlobeLoader size={13} title="Drafting" /></span>
+              </span>
             </button>
           </>
         )}

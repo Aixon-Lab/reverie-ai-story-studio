@@ -35,6 +35,9 @@ import { useMergedSave } from '../lib/useMergedSave';
 import { MemoryGraph, MEMORY_EDGE_COLORS } from '../components/MemoryGraph';
 import { useConfirm } from '../components/ConfirmDialog';
 import { LearnedSkillsPanel } from '../components/LearnedSkillsPanel';
+import { SoftReveal } from '../components/SoftReveal';
+import { useSlidingIndicator } from '../components/motion/useSlidingIndicator';
+import { AsyncButton } from '../components/pageKit';
 
 type Tab = 'network' | 'life' | 'psyche' | 'story' | 'learning' | 'log';
 
@@ -86,6 +89,11 @@ export function MindPage() {
   const [audit, setAudit] = useState<BrainAuditEntry[]>([]);
   /** A consolidation run for this mind, watched while it reads. */
   const [job, setJob] = useState<BrainJob | null>(null);
+  const [detailError, setDetailError] = useState('');
+  const [probeError, setProbeError] = useState('');
+  const [auditError, setAuditError] = useState('');
+  const [auditTry, setAuditTry] = useState(0);
+  const tabsRef = useSlidingIndicator();
 
   const card = characters.find((c) => c.id === characterId);
   const chat = chats.find((c) => c.id === chatId);
@@ -136,32 +144,42 @@ export function MindPage() {
 
   useEffect(() => {
     if ((tab !== 'log' && tab !== 'story') || !chatId || !characterId) return;
-    api.brain.audit(chatId, characterId).then(setAudit).catch(() => setAudit([]));
-  }, [tab, chatId, characterId, graph?.stats.updates]);
+    setAuditError('');
+    api.brain.audit(chatId, characterId).then(setAudit)
+      .catch((err: any) => setAuditError(err?.message ?? 'Could not load the log.'));
+  }, [tab, chatId, characterId, graph?.stats.updates, auditTry]);
 
   /** Follow a live run, then refresh the graph so the new memories appear. */
   useEffect(() => {
-    if (!job || (job.status !== 'planning' && job.status !== 'running')) return;
+    // 'pending' is the local placeholder: the server has no such job to poll.
+    if (!job || job.id === 'pending' || (job.status !== 'planning' && job.status !== 'running')) return;
     let cancelled = false;
+    let misses = 0;
     const t = setInterval(async () => {
       try {
         const next = await api.brain.job(job.id);
+        misses = 0;
         if (cancelled) return;
         setJob(next);
         if (next.status !== 'planning' && next.status !== 'running') void load();
       } catch {
-        if (!cancelled) { setJob(null); void load(); }
+        if (!cancelled && ++misses > 2) { setJob(null); void load(); }
       }
     }, 900);
     return () => { cancelled = true; clearInterval(t); };
   }, [job, load]);
 
   useEffect(() => {
+    setDetailError('');
     if (!selectedId || !chatId || !characterId) { setDetail(null); return; }
     let cancelled = false;
     api.brain.node(chatId, characterId, selectedId)
       .then((d) => { if (!cancelled) setDetail(d); })
-      .catch(() => { if (!cancelled) setDetail(null); });
+      .catch((err: any) => {
+        if (cancelled) return;
+        setDetail(null);
+        setDetailError(err?.message ?? 'Could not load the full record.');
+      });
     return () => { cancelled = true; };
   }, [selectedId, chatId, characterId]);
 
@@ -279,8 +297,8 @@ export function MindPage() {
     if (!chatId || !characterId) return;
     try {
       await api.brain.patchNode(chatId, characterId, nodeId, patch);
-      await load();
       if (patch.delete) setSelectedId(null);
+      await load();
     } catch (err: any) {
       setError(err?.message ?? 'Could not change that memory.');
     }
@@ -297,6 +315,21 @@ export function MindPage() {
     );
   }
 
+  if (!graph && error) {
+    return (
+      <div className="mind-empty m-fade" role="alert">
+        <TriangleAlert size={28} strokeWidth={1.4} />
+        <h2 className="t-label">This mind did not open</h2>
+        <p className="t-caption">{error}</p>
+        <div className="btn-row">
+          <button type="button" className="btn btn-ghost btn-sm" onClick={() => nav(-1)}>Back</button>
+          <button type="button" className="btn btn-primary btn-sm" onClick={() => void load()}>Retry</button>
+        </div>
+      </div>
+    );
+  }
+
+  const shownCount = showForgotten ? filteredNodes.length : filteredNodes.filter((n) => n.status !== 'dormant').length;
   const isEmpty = !graph || (graph.nodes.length === 0 && !graph.learnedSkills?.length);
   const chatTitle = graph?.chatTitle || chat?.title || 'this conversation';
   const name = graph?.characterName ?? card?.name ?? characterId;
@@ -341,7 +374,7 @@ export function MindPage() {
         </div>
         <span style={{ flex: 1 }} />
         {graph && <MoodPill mood={graph.mood} />}
-        <div className="mind-tabs">
+        <div className="mind-tabs m-pill" ref={tabsRef}>
           {([
             ['network', 'Network', Network],
             ['life', 'Life', Users],
@@ -353,6 +386,7 @@ export function MindPage() {
             <button
               key={id}
               className={`chip${tab === id ? ' active' : ''}`}
+              aria-pressed={tab === id}
               onClick={() => switchTab(id)}
             >
               <Icon size={14} /> {label}
@@ -361,29 +395,29 @@ export function MindPage() {
         </div>
       </header>
 
-      {error && (
-        <div className="mind-banner">
+      <SoftReveal show={!!error}>
+        <div className="mind-banner" role="alert">
           <TriangleAlert size={15} /> {error}
           <button className="btn btn-ghost btn-sm" onClick={() => setError('')}>Dismiss</button>
         </div>
-      )}
+      </SoftReveal>
 
-      {job && (
-        <div className="mind-cast-progress">
-          <BrainJobProgress job={job} onCancel={() => void cancelRun()} onDismiss={() => setJob(null)} />
-        </div>
-      )}
+      <SoftReveal show={!!job} className="mind-cast-progress">
+        {job && (
+          <BrainJobProgress job={job} onCancel={job.id === 'pending' ? undefined : cancelRun} onDismiss={() => setJob(null)} />
+        )}
+      </SoftReveal>
 
       {tab === 'life' && chatId && characterId && <LifePanel chatId={chatId} characterId={characterId} name={name} />}
 
       {isEmpty && tab !== 'learning' && tab !== 'life' && (
-        <div className="mind-empty">
+        <div className="mind-empty m-fade">
           <Brain size={32} strokeWidth={1.4} />
           {/* While a run is going this is not an empty mind, it is a mind mid-read. */}
-          <h2 className="t-label">
+          <h2 key={`h-${running}`} className="t-label m-fade">
             {running ? `Reading ${chatTitle}…` : 'Nothing has happened here yet'}
           </h2>
-          <p className="t-caption" style={{ maxWidth: 480, textAlign: 'center' }}>
+          <p key={`p-${running}`} className="t-caption m-fade" style={{ maxWidth: 480, textAlign: 'center' }}>
             {running ? (
               <>
                 {name} is going through the conversation now. Memories appear here as each pass
@@ -415,7 +449,7 @@ export function MindPage() {
       )}
 
       {graph && !isEmpty && tab === 'network' && (
-        <div className="mind-network" ref={networkRef}>
+        <div className="mind-network m-fade" ref={networkRef}>
           <aside className="mind-side">
             <section className="mind-block">
               <p className="field-label">Search memory</p>
@@ -470,25 +504,36 @@ export function MindPage() {
               <textarea
                 className="textarea"
                 rows={2}
+                aria-label="Recall cue"
                 placeholder="e.g. the night at the docks"
                 value={probe}
                 onChange={(e) => setProbe(e.target.value)}
               />
               <div className="btn-row" style={{ marginTop: 6 }}>
-                <button
+                <AsyncButton
                   className="btn btn-secondary btn-sm"
                   disabled={!probe.trim()}
+                  busyLabel="Recalling…"
                   onClick={async () => {
-                    const res = await api.brain.recall(chatId, characterId, { text: probe });
-                    setProbeHits(res.hits);
+                    setProbeError('');
+                    try {
+                      const res = await api.brain.recall(chatId, characterId, { text: probe });
+                      setProbeHits(res.hits);
+                    } catch (err: any) {
+                      setProbeError(err?.message ?? 'Recall failed.');
+                    }
                   }}
                 >
                   Recall
-                </button>
+                </AsyncButton>
                 {probeHits && (
                   <button className="btn btn-ghost btn-sm" onClick={() => setProbeHits(null)}>Clear</button>
                 )}
               </div>
+              <SoftReveal show={!!probeError}>
+                <p className="t-caption page-field-error" role="alert">{probeError}</p>
+              </SoftReveal>
+              <SoftReveal show={!!probeHits}>
               {probeHits && (
                 <div className="mind-probe-list">
                   {probeHits.length === 0 && <p className="t-caption">Nothing comes to mind.</p>}
@@ -501,18 +546,31 @@ export function MindPage() {
                   ))}
                 </div>
               )}
+              </SoftReveal>
             </section>
           </aside>
 
           <div className="mind-canvas-wrap">
             <div className="mind-canvas-bar">
               <div className="mind-chips">
-                <button className={`chip${mode === '3d' ? ' active' : ''}`} onClick={() => setMode('3d')}>3D</button>
-                <button className={`chip${mode === '2d' ? ' active' : ''}`} onClick={() => setMode('2d')}>2D</button>
+                <button className={`chip${mode === '3d' ? ' active' : ''}`} aria-pressed={mode === '3d'} onClick={() => setMode('3d')}>3D</button>
+                <button className={`chip${mode === '2d' ? ' active' : ''}`} aria-pressed={mode === '2d'} onClick={() => setMode('2d')}>2D</button>
               </div>
               <span style={{ flex: 1 }} />
-              <span className="t-caption">{filteredNodes.length} of {graph.nodes.length} shown</span>
+              <span className="t-caption">{shownCount} of {graph.nodes.length} shown</span>
             </div>
+            {!shownCount && graph.nodes.length > 0 && (
+              <div className="mind-nomatch m-fade">
+                <p className="t-caption">Nothing matches these filters.</p>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => { setQuery(''); setKindFilter(new Set()); setShowForgotten(true); }}
+                >
+                  Reset filters
+                </button>
+              </div>
+            )}
             <MemoryGraph
               nodes={filteredNodes}
               edges={graph.edges}
@@ -542,6 +600,7 @@ export function MindPage() {
           </div>
 
           <aside className="mind-inspector">
+            <div key={selectedId ?? 'overview'} className="mind-inspector-body m-fade">
             {!selectedId && (
               <div className="mind-inspector-empty">
                 <p className="t-caption">
@@ -555,12 +614,14 @@ export function MindPage() {
             {selectedId && (
               <NodeInspector
                 node={graph.nodes.find((n) => n.id === selectedId)}
-                detail={detail}
+                detail={(detail?.node as { id?: string } | undefined)?.id === selectedId ? detail : null}
+                detailError={detailError}
                 onSelect={setSelectedId}
                 onPatch={patchNode}
                 onClose={() => setSelectedId(null)}
               />
             )}
+            </div>
           </aside>
         </div>
       )}
@@ -581,8 +642,17 @@ export function MindPage() {
               danger: true,
             });
             if (!ok) return;
-            await api.brain.wipe(chatId, characterId);
-            await load();
+            setBusy('Erasing memories…');
+            try {
+              await api.brain.wipe(chatId, characterId);
+              setSelectedId(null);
+              setProbeHits(null);
+              await load();
+            } catch (err: any) {
+              setError(err?.message ?? 'Could not erase this mind.');
+            } finally {
+              setBusy('');
+            }
           }}
         />
       )}
@@ -601,7 +671,9 @@ export function MindPage() {
           await api.brain.muteTechnique(chatId, characterId, id, muted);
           await load();
         }} />}
-      {graph && !isEmpty && tab === 'log' && <LogView entries={audit} />}
+      {graph && !isEmpty && tab === 'log' && (
+        <LogView entries={audit} error={auditError} onRetry={() => setAuditTry((n) => n + 1)} />
+      )}
     </div>
   );
 }
@@ -612,13 +684,17 @@ export function MindIndex() {
   const nav = useNavigate();
   const [summaries, setSummaries] = useState<BrainSummary[]>([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
 
-  useEffect(() => {
-    api.brain.list()
+  const load = useCallback(() => {
+    setLoading(true);
+    setError('');
+    return api.brain.list()
       .then(setSummaries)
-      .catch(() => setSummaries([]))
+      .catch((err: any) => setError(err?.message ?? 'Could not load the minds.'))
       .finally(() => setLoading(false));
   }, []);
+  useEffect(() => { void load(); }, [load]);
 
   const byChat = useMemo(() => {
     const map = new Map<string, Map<string, BrainSummary>>();
@@ -654,8 +730,16 @@ export function MindIndex() {
         </p>
       </header>
 
-      {loading && <p className="t-caption"><GlobeLoader size={13} label="Looking…" /></p>}
-      {!loading && !rows.length && (
+      <SoftReveal show={loading}>
+        <p className="t-caption"><GlobeLoader size={13} label="Looking…" /></p>
+      </SoftReveal>
+      <SoftReveal show={!!error}>
+        <div className="page-error" role="alert">
+          <p>{error}</p>
+          <button type="button" className="btn btn-secondary btn-sm" onClick={() => void load()}>Retry</button>
+        </div>
+      </SoftReveal>
+      {!loading && !error && !rows.length && (
         <p className="t-caption">No conversations yet — start a chat and memory begins forming on its own.</p>
       )}
 
@@ -691,7 +775,8 @@ export function MindIndex() {
                     <Avatar src={c.avatar} name={c.name} characterId={c.id} size={34} interactive={false} />
                     <span className="mind-index-face-meta">
                       <b>{c.name}</b>
-                      <span>{s ? `${s.counts.total} memories · ${s.mood.label}` : 'No memory yet'}</span>
+                      {/* Unknown while loading or after a failure — never "no memory". */}
+                      <span>{s ? `${s.counts.total} memories · ${s.mood.label}` : loading || error ? '—' : 'No memory yet'}</span>
                     </span>
                     <ChevronRight size={15} />
                   </button>
@@ -721,16 +806,24 @@ function MoodPill({ mood }: { mood: BrainGraph['mood'] }) {
 }
 
 function NodeInspector({
-  node, detail, onSelect, onPatch, onClose,
+  node, detail, detailError, onSelect, onPatch, onClose,
 }: {
   node?: BrainGraphNode;
   detail: BrainNodeDetail | null;
+  detailError: string;
   onSelect: (id: string) => void;
   onPatch: (id: string, patch: Record<string, unknown>) => void;
   onClose: () => void;
 }) {
   const confirm = useConfirm();
-  if (!node) return <p className="t-caption" style={{ padding: 16 }}>That memory is gone.</p>;
+  if (!node) {
+    return (
+      <div className="mind-node page-missing">
+        <p className="t-caption">That memory is gone.</p>
+        <button type="button" className="btn btn-ghost btn-sm" onClick={onClose}>Back to the overview</button>
+      </div>
+    );
+  }
   const raw = detail?.node as Record<string, any> | undefined;
 
   return (
@@ -758,6 +851,11 @@ function NodeInspector({
       </div>
 
       <p className="mind-node-gist">{node.gist}</p>
+      {!detail && (
+        <p className={`t-caption${detailError ? ' page-field-error' : ' mind-reading'}`} role="status">
+          {detailError || 'Reading the full record…'}
+        </p>
+      )}
       {raw?.verbatim && <blockquote className="mind-node-quote">“{String(raw.verbatim)}”</blockquote>}
       {raw?.detail && <p className="mind-node-detail">{String(raw.detail)}</p>}
 
@@ -1108,7 +1206,7 @@ export function PsycheView({
   const relationshipNotes = graph.bonds.filter((b) => b.ruptures > 0 || b.transferredFrom).slice(0, 6);
 
   return (
-    <div className="mind-psyche">
+    <div className="mind-psyche m-fade">
       <div className="mind-dash">
         {p ? (
           <VitalsStrip
@@ -1305,7 +1403,7 @@ export function PsycheView({
           </SettingRow>
           <SettingRow label="Erase this mind" hint="Forgets everything they learned in this conversation. Other conversations are not touched.">
             <div className="set-actions">
-              <button className="btn btn-ghost btn-sm mind-danger" onClick={onWipe}><Trash2 size={13} /> Erase memories</button>
+              <button className="btn btn-ghost btn-sm mind-danger" disabled={!!busy} onClick={onWipe}><Trash2 size={13} /> Erase memories</button>
             </div>
           </SettingRow>
         </section>
@@ -1383,7 +1481,7 @@ export function StoryView({
   const runs = useMemo(() => foldRuns(idle), [idle]);
 
   return (
-    <div className="mind-story">
+    <div className="mind-story m-fade">
       <div className="mind-story-overview">
         <section className="panel mind-panel" aria-label="Emotional arc">
           <h2 className="t-label">Emotional arc</h2>
@@ -1475,15 +1573,21 @@ function foldRuns(entries: BrainAuditEntry[]) {
   return out;
 }
 
-function LogView({ entries }: { entries: BrainAuditEntry[] }) {
+function LogView({ entries, error, onRetry }: { entries: BrainAuditEntry[]; error: string; onRetry: () => void }) {
   return (
-    <div className="mind-log">
+    <div className="mind-log m-fade">
       <section className="set-card" aria-label="Log">
         <header className="set-card-head">
           <h2>Log</h2>
           <p>Every change the memory engine made, and why. Nothing happens to a character’s mind that you cannot audit.</p>
         </header>
-        {!entries.length && <p className="t-caption mind-log-none">No passes recorded yet.</p>}
+        {error && (
+          <div className="page-error mind-log-none" role="alert">
+            <p>{error}</p>
+            <button type="button" className="btn btn-secondary btn-sm" onClick={onRetry}>Retry</button>
+          </div>
+        )}
+        {!error && !entries.length && <p className="t-caption mind-log-none">No passes recorded yet.</p>}
         {foldRuns(entries).map(({ entry: e, oldest, times }) => (
           <div key={e.id} className={`mind-log-row mind-log-${e.kind}`}>
             <span className="mind-log-time" title={new Date(e.at).toLocaleString()}>{logTime(e.at)}</span>

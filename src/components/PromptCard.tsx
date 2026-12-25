@@ -2,7 +2,7 @@
 import { useState } from 'react';
 
 export function PromptCard({ prompt }: { prompt: string }) {
-  const [copied, setCopied] = useState(false);
+  const [state, setState] = useState<'idle' | 'copied' | 'failed'>('idle');
   return (
     <div
       style={{
@@ -17,12 +17,20 @@ export function PromptCard({ prompt }: { prompt: string }) {
         className="btn btn-sm"
         style={{ background: 'var(--ink-inverse)', color: 'var(--ink)' }}
         onClick={async () => {
-          await navigator.clipboard.writeText(prompt);
-          setCopied(true);
-          setTimeout(() => setCopied(false), 1500);
+          try {
+            await navigator.clipboard.writeText(prompt);
+            setState('copied');
+          } catch {
+            setState('failed');
+          }
+          setTimeout(() => setState('idle'), 2500);
         }}
       >
-        {copied ? 'Copied ✓' : 'Copy Prompt'}
+        <span className="m-stack" aria-live="polite">
+          <span data-off={state === 'idle' ? undefined : true}>Copy Prompt</span>
+          <span data-off={state === 'copied' ? undefined : true}>Copied ✓</span>
+          <span data-off={state === 'failed' ? undefined : true}>Select the text to copy</span>
+        </span>
       </button>
     </div>
   );

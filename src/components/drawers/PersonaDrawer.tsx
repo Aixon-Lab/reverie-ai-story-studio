@@ -1,5 +1,5 @@
 /** Persona switcher — create, import character cards, become any platform character. */
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { CharacterCard, Persona } from '@shared/types';
 import { useApp } from '../../store';
 import { api, fileToBase64 } from '../../api';
@@ -7,6 +7,11 @@ import { Avatar } from '../Avatar';
 import { DrawerHeader } from './DrawerHost';
 import { Upload } from 'lucide-react';
 import { GlobeLoader } from '../GlobeLoader';
+import { SoftReveal } from '../SoftReveal';
+import { useStatus } from './drawerKit';
+
+/** A persona edit the server has not accepted yet. */
+let unsaved = false;
 
 export function PersonaDrawer({ onClose }: { onClose: () => void }) {
   const { settings, personas, characters, setPersonas, refreshCharacters } = useApp();
@@ -19,10 +24,16 @@ export function PersonaDrawer({ onClose }: { onClose: () => void }) {
   const [creating, setCreating] = useState(false);
   const [draftName, setDraftName] = useState('New Persona');
   const [draftDesc, setDraftDesc] = useState('');
+  const [status, show] = useStatus();
+  const dirty = useRef(false);
 
-  if (!settings) return null;
+  // Escape or a drawer switch with the field focused fires no blur.
+  useEffect(() => () => {
+    if (dirty.current) void api.savePersonas(useApp.getState().personas).catch(() => { unsaved = true; });
+  }, []);
+  useEffect(() => { if (unsaved) { dirty.current = true; show({ text: 'Not saved yet.', tone: 'error', retry: () => void commitPersonas() }); } }, []);
 
-  const persona = personas.find((p) => p.id === settings.activePersonaId) ?? personas[0];
+  const persona = personas.find((p) => p.id === settings?.activePersonaId) ?? personas[0];
 
   const filteredChars = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -34,6 +45,8 @@ export function PersonaDrawer({ onClose }: { onClose: () => void }) {
         c.description.toLowerCase().includes(q),
     );
   }, [characters, search]);
+
+  if (!settings) return null;
 
   /** Become a character: reuse matching persona or mint one from the card, then activate. */
   async function becomeCharacter(card: CharacterCard) {
@@ -56,12 +69,20 @@ export function PersonaDrawer({ onClose }: { onClose: () => void }) {
       description: draftDesc.trim(),
     };
     const list = [...personas, next];
-    setPersonas(list);
-    await api.savePersonas(list);
-    await activatePersona(next.id);
-    setCreating(false);
-    setDraftName('New Persona');
-    setDraftDesc('');
+    setError('');
+    setBusy(true);
+    try {
+      await api.savePersonas(list);
+      setPersonas(list);
+      await activatePersona(next.id);
+      setCreating(false);
+      setDraftName('New Persona');
+      setDraftDesc('');
+    } catch (err: any) {
+      setError(err.message ?? 'Could not create the persona');
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function importCards(files: FileList | File[]) {
@@ -89,24 +110,35 @@ export function PersonaDrawer({ onClose }: { onClose: () => void }) {
   async function patchActive(patch: Partial<Persona>) {
     if (!persona) return;
     const list = personas.map((p) => (p.id === persona.id ? { ...p, ...patch } : p));
+    dirty.current = true;
     setPersonas(list);
   }
 
   async function commitPersonas() {
-    await api.savePersonas(useApp.getState().personas);
+    if (!dirty.current) return;
+    dirty.current = false;
+    try {
+      await api.savePersonas(useApp.getState().personas);
+      unsaved = false;
+      show({ text: 'Saved' }, 1200);
+    } catch (err: any) {
+      dirty.current = true;
+      unsaved = true;
+      show({ text: `Not saved. ${err?.message ?? ''}`, tone: 'error', retry: () => void commitPersonas() });
+    }
   }
 
   return (
     <>
-      <DrawerHeader title="Persona" onClose={onClose} />
+      <DrawerHeader title="Persona" onClose={onClose} status={status} />
       <div className="drawer-body">
         <p className="t-caption" style={{ marginBottom: 12 }}>
           Who <strong>you</strong> play as globally (not group Members). Create, import a card, or become any library character.
         </p>
 
-        {error && (
-          <p className="t-caption" style={{ color: 'var(--danger)', marginBottom: 10 }}>{error}</p>
-        )}
+        <SoftReveal show={!!error}>
+          <p className="t-caption" role="alert" style={{ color: 'var(--danger)', paddingBottom: 10 }}>{error}</p>
+        </SoftReveal>
 
         <p className="field-label">Active persona</p>
         <div className="persona-active-card">
@@ -174,14 +206,14 @@ export function PersonaDrawer({ onClose }: { onClose: () => void }) {
           />
         </div>
 
-        {creating && (
+        <SoftReveal show={creating}>
           <div className="persona-create-box" style={{ marginBottom: 16 }}>
             <label className="field-label">Name</label>
             <input className="input" value={draftName} onChange={(e) => setDraftName(e.target.value)} />
             <label className="field-label" style={{ marginTop: 8 }}>Description</label>
             <textarea className="textarea" rows={3} value={draftDesc} onChange={(e) => setDraftDesc(e.target.value)} />
             <div className="btn-row" style={{ marginTop: 10 }}>
-              <button type="button" className="btn btn-primary btn-sm" onClick={() => void createPersona()}>
+              <button type="button" className="btn btn-primary btn-sm" disabled={busy} onClick={() => void createPersona()}>
                 Create & use
               </button>
               <button type="button" className="btn btn-ghost btn-sm" onClick={() => setCreating(false)}>
@@ -189,7 +221,7 @@ export function PersonaDrawer({ onClose }: { onClose: () => void }) {
               </button>
             </div>
           </div>
-        )}
+        </SoftReveal>
 
         {personas.length > 0 && (
           <>
@@ -201,7 +233,7 @@ export function PersonaDrawer({ onClose }: { onClose: () => void }) {
                   type="button"
                   className={`persona-pick${p.id === settings.activePersonaId ? ' is-active' : ''}`}
                   disabled={busy}
-                  onClick={() => void activatePersona(p.id)}
+                  onClick={() => { setError(''); activatePersona(p.id).catch((err) => setError(err?.message ?? 'Could not switch persona')); }}
                   title={p.name}
                 >
                   <Avatar src={p.avatar} name={p.name} size={36} shape="square" interactive={false} />
@@ -225,7 +257,7 @@ export function PersonaDrawer({ onClose }: { onClose: () => void }) {
         />
         <div className="persona-char-list">
           {filteredChars.length === 0 && (
-            <p className="t-caption">No characters yet. Import a card or create one on Home.</p>
+            <p className="t-caption">{characters.length ? 'No matches.' : 'No characters yet. Import a card or create one on Home.'}</p>
           )}
           {filteredChars.map((c) => {
             const isYou =

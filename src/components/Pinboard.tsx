@@ -2,6 +2,8 @@ import { useEffect, useRef, useState, type PointerEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { ClipboardPaste, FolderOpen, Pin, X } from 'lucide-react';
 import '../pinboard.css';
+import { Presence } from './motion/Presence';
+import { MS, SPRING_CURVE, reducedMotion } from '../lib/motion';
 
 type Frame = { x: number; y: number; w: number; h: number };
 const BAR = 44;
@@ -49,6 +51,13 @@ function Board({ onClose }: { onClose: () => void }) {
       const ratio = img.naturalWidth / img.naturalHeight;
       const w = Math.min(480, img.naturalWidth, window.innerWidth - 16,
         Math.max(1, window.innerHeight - BAR - 16) * ratio);
+      // One glide to the picture's shape; dragging and resizing stay immediate.
+      const board = root.current;
+      if (board && !reducedMotion()) {
+        const t = `${MS.quick}ms ${SPRING_CURVE}`;
+        board.style.transition = `left ${t}, top ${t}, width ${t}, height ${t}`;
+        window.setTimeout(() => { board.style.transition = ''; }, MS.quick);
+      }
       setFrame(f => fit({ ...f, w: Math.max(240, w), h: Math.max(140, w / ratio) + BAR }));
       setPicture({ src, name, ratio });
       setError('');
@@ -79,6 +88,7 @@ function Board({ onClose }: { onClose: () => void }) {
     e.preventDefault();
     root.current?.focus({ preventScroll: true });
     e.currentTarget.setPointerCapture(e.pointerId);
+    if (root.current) root.current.style.transition = '';
     gesture.current = { mode, x: e.clientX, y: e.clientY, frame };
   }
   function move(e: PointerEvent<HTMLElement>) {
@@ -97,7 +107,7 @@ function Board({ onClose }: { onClose: () => void }) {
   }
   const end = () => { gesture.current = null; };
 
-  return createPortal(<div ref={root} className={`portrait-float pinboard${dragOver ? ' is-drag-over' : ''}`}
+  return <div ref={root} className={`portrait-float pinboard m-pop m-pop-tr${dragOver ? ' is-drag-over' : ''}`}
     role="dialog" aria-label="Pinboard" tabIndex={-1}
     style={{ left: frame.x, top: frame.y, width: frame.w, height: frame.h }}
     onPointerMove={move} onPointerUp={end} onPointerCancel={end} onLostPointerCapture={end}
@@ -123,14 +133,17 @@ function Board({ onClose }: { onClose: () => void }) {
       const file = e.target.files?.[0]; if (file) void openImage(file, file.name); e.target.value = '';
     }} />
     <div className="pinboard-image" onPointerDown={e => begin(e, 'move')}>
-      {picture ? <img src={picture.src} alt={picture.name} draggable={false} /> : <div className="pinboard-empty">
+      {picture ? <img key={picture.src} className="m-fade" src={picture.src} alt={picture.name} draggable={false} /> : <div className="pinboard-empty">
         <Pin size={28} strokeWidth={1.3} />
         <p>Drop an image or paste it here</p>
         <button className="btn btn-secondary btn-sm" onClick={() => input.current?.click()}><FolderOpen size={14} /> Browse images</button>
         <p className="t-caption">Drag to move · corner to resize</p>
       </div>}
     </div>
-    {error && <p className="pinboard-error" role="alert">{error}</p>}
+    <Presence>{error && <div className="pinboard-error m-rise" role="alert">
+      <span>{error}</span>
+      <button className="icon-btn" aria-label="Dismiss" title="Dismiss" onClick={() => setError('')}><X size={14} /></button>
+    </div>}</Presence>
     <button className="portrait-float-resize" aria-label="Resize pinboard" title="Drag to resize; arrow keys also resize"
       onPointerDown={e => begin(e, 'resize')} onKeyDown={e => {
         if (!['ArrowRight', 'ArrowUp', 'ArrowLeft', 'ArrowDown'].includes(e.key)) return;
@@ -138,7 +151,7 @@ function Board({ onClose }: { onClose: () => void }) {
         const w = Math.max(240, frame.w + (['ArrowRight', 'ArrowUp'].includes(e.key) ? 20 : -20));
         setFrame(fit({ ...frame, w, h: Math.max(140, w / (picture?.ratio ?? 1.5)) + BAR }));
       }} />
-  </div>, document.body);
+  </div>;
 }
 
 export function Pinboard() {
@@ -146,6 +159,6 @@ export function Pinboard() {
   return <>
     <button className="btn btn-secondary btn-sm pinboard-toggle" title="Open pinboard" aria-label="Open pinboard"
       aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(true)}><Pin size={16} /></button>
-    {open && <Board onClose={() => setOpen(false)} />}
+    {createPortal(<Presence>{open && <Board onClose={() => setOpen(false)} />}</Presence>, document.body)}
   </>;
 }

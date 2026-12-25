@@ -8,6 +8,9 @@ import {
 import { TAG_THREAD, wordDiff, type AssistantEdit, type AssistantStep, type AssistantTurn, type AssistantView } from '@shared/assistant';
 import { useTags } from '../../lib/tags';
 import { IconAi, IconClose } from '../Icons';
+import { SoftReveal } from '../SoftReveal';
+import { AiGlyph } from '../motion/AiGlyph';
+import { smoothHeight } from '../motion/smoothHeight';
 import { AnswerText } from './AnswerText';
 import { readScreen } from './screen';
 import type { useAssistant } from './useAssistant';
@@ -39,13 +42,14 @@ function when(at: number): string {
     ? d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : d.toLocaleDateString([], { day: 'numeric', month: 'short' });
 }
 
-function ThreadList({ a, onPicked }: { a: Assistant; onPicked: () => void }) {
+function ThreadList({ a, onPicked, className = '', problem }: { a: Assistant; onPicked: () => void; className?: string; problem?: string | null }) {
   const [find, setFind] = useState('');
   const [naming, setNaming] = useState<{ id: string; title: string } | null>(null);
   const list = a.threads.filter((t) => t.title.toLowerCase().includes(find.trim().toLowerCase()));
   const pick = (id: string | null) => { void a.go(id); onPicked(); };
   return (
-    <nav className="ra-list" aria-label="Threads">
+    <nav className={`ra-list${className}`} aria-label="Threads">
+      <SoftReveal show={!!problem}><p className="ra-error" role="alert">{problem}</p></SoftReveal>
       <button type="button" className="ra-new" onClick={() => pick(null)}><SquarePen size={15} /> New thread</button>
       <button type="button" className={`ra-row ra-row-tags${a.current === TAG_THREAD ? ' is-on' : ''}`} onClick={() => pick(TAG_THREAD)}>
         <TagIcon size={14} /><span className="ra-row-title">Tagged edits</span>
@@ -54,7 +58,11 @@ function ThreadList({ a, onPicked }: { a: Assistant; onPicked: () => void }) {
         <label className="ra-find"><Search size={13} /><input value={find} onChange={(e) => setFind(e.target.value)} placeholder="Find a thread" aria-label="Find a thread" /></label>
       )}
       <div className="ra-rows">
-        {!list.length && <p className="ra-none">{find ? 'No thread has that name.' : 'Your threads will be kept here.'}</p>}
+        {!list.length && a.listState === 'ready' && <p className="ra-none">{find ? 'No thread has that name.' : 'Your threads will be kept here.'}</p>}
+        {!list.length && a.listState === 'loading' && <p className="ra-none m-fade" role="status">Loading threads…</p>}
+        {!list.length && a.listState === 'failed' && (
+          <div className="ra-none m-fade" role="alert">Your threads could not be loaded. <button type="button" className="ra-link" onClick={() => void a.refresh()}><RotateCcw size={13} /> Try again</button></div>
+        )}
         {list.map((t) => (naming?.id === t.id ? (
           <input key={t.id} className="ra-rename" autoFocus value={naming.title} aria-label="Thread name" maxLength={80}
             onChange={(e) => setNaming({ id: t.id, title: e.target.value })}
@@ -64,7 +72,7 @@ function ThreadList({ a, onPicked }: { a: Assistant; onPicked: () => void }) {
               if (e.key === 'Escape') { e.nativeEvent.stopPropagation(); setNaming(null); }
             }} />
         ) : (
-          <div key={t.id} className={`ra-row${a.current === t.id ? ' is-on' : ''}`}>
+          <div key={t.id} data-thread={t.id} className={`ra-row${a.current === t.id ? ' is-on' : ''}`}>
             <button type="button" className="ra-row-open" onClick={() => pick(t.id)} title={t.title}>
               <span className="ra-row-title">{t.title}</span><span className="ra-row-when">{when(t.updatedAt)}</span>
             </button>
@@ -93,7 +101,7 @@ function Steps({ steps, onGo }: { steps: AssistantStep[]; onGo: (to: string) => 
 /** What changed, with only a few words around each change. */
 function Edit({ turnId, edit, a }: { turnId: string; edit: AssistantEdit; a: Assistant }) {
   const here = useTags((s) => s.bridge?.chatId === edit.chatId);
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState<'' | 'applied' | 'undone'>('');
   const parts = useMemo(() => wordDiff(edit.before, edit.after).map((p, i, all) => {
     if (p.kind !== 'same') return p;
     const flat = p.text.replace(/\s*\n\s*/g, ' ');
@@ -103,15 +111,16 @@ function Edit({ turnId, edit, a }: { turnId: string; edit: AssistantEdit; a: Ass
   }), [edit.before, edit.after]);
   const draft = a.drafts.find((d) => d.turnId === turnId && d.messageId === edit.messageId);
   const state = draft?.state ?? edit.state;
-  const act = async (state: 'applied' | 'undone') => { setBusy(true); await a.place(turnId, edit, state); setBusy(false); };
+  const act = async (state: 'applied' | 'undone') => { setBusy(state); await a.place(turnId, edit, state); setBusy(''); };
   return (
     <div className={`ra-edit is-${state}`}>
       <p className="ra-diff">{parts.map((p, i) => (p.kind === 'same' ? <span key={i}>{p.text}</span> : p.kind === 'cut' ? <del key={i}>{p.text}</del> : <ins key={i}>{p.text}</ins>))}</p>
       <div className="ra-edit-foot">
-        <span>{draft ? (state === 'applied' ? 'In the editor. Press Save to keep it.' : 'Taken out of the editor') : state === 'applied' ? <><Check size={13} /> Changed in {edit.name}’s message</> : state === 'undone' ? 'Undone' : 'Not in the message yet'}</span>
-        <button type="button" className="ra-link" disabled={busy || !here} title={here ? undefined : 'Open that chat first'}
+        <span key={`${state}:${!!draft}`} className="m-fade">{draft ? (state === 'applied' ? 'In the editor. Press Save to keep it.' : 'Taken out of the editor') : state === 'applied' ? <><Check size={13} /> Changed in {edit.name}’s message</> : state === 'undone' ? 'Undone' : 'Not in the message yet'}</span>
+        <button type="button" className="ra-link ra-act" disabled={!!busy || !here} aria-busy={!!busy} title={here ? undefined : 'Open that chat first'}
           onClick={() => void act(state === 'applied' ? 'undone' : 'applied')}>
-          {state === 'applied' ? <><Undo2 size={13} /> Undo</> : state === 'undone' ? <><RotateCcw size={13} /> Put it back</> : 'Apply'}
+          {busy ? <><AiGlyph busy size={13} /> {busy === 'undone' ? 'Undoing…' : 'Applying…'}</>
+            : state === 'applied' ? <><Undo2 size={13} /> Undo</> : state === 'undone' ? <><RotateCcw size={13} /> Put it back</> : 'Apply'}
         </button>
       </div>
     </div>
@@ -119,10 +128,22 @@ function Edit({ turnId, edit, a }: { turnId: string; edit: AssistantEdit; a: Ass
 }
 
 function CopyButton({ text }: { text: string }) {
-  const [done, setDone] = useState(false);
+  const [done, setDone] = useState<'' | 'copied' | 'failed'>('');
+  useEffect(() => {
+    if (!done) return;
+    const t = setTimeout(() => setDone(''), done === 'copied' ? 1500 : 4000);
+    return () => clearTimeout(t);
+  }, [done]);
+  const copy = async () => {
+    try {
+      if (!navigator.clipboard) throw new Error('no clipboard');
+      await navigator.clipboard.writeText(text);
+      setDone('copied');
+    } catch { setDone('failed'); }
+  };
   return (
-    <button type="button" className="ra-link" onClick={() => { void navigator.clipboard?.writeText(text).then(() => { setDone(true); setTimeout(() => setDone(false), 1500); }); }}>
-      {done ? <><Check size={13} /> Copied</> : <><Copy size={13} /> Copy</>}
+    <button type="button" className="ra-link ra-copy" onClick={() => void copy()} aria-live="polite">
+      {done === 'copied' ? <><Check size={13} /> Copied</> : done === 'failed' ? <><Copy size={13} /> Copy failed</> : <><Copy size={13} /> Copy</>}
     </button>
   );
 }
@@ -162,7 +183,10 @@ export function AssistantPanel({ a, view, wide, big, onBig, onClose, onHeadDown 
 }) {
   const navigate = useNavigate();
   const [listing, setListing] = useState(false);
-  const [input, setInput] = useState('');
+  const { input, setInput } = a;
+  /** Set once the narrow window has swapped views, so opening it does not slide. */
+  const [swapped, setSwapped] = useState(false);
+  const showThreads = (on: boolean) => { setSwapped(true); setListing(on); };
   const { tags, bridge, untag } = useTags();
   const log = useRef<HTMLDivElement>(null);
   const box = useRef<HTMLTextAreaElement>(null);
@@ -177,41 +201,46 @@ export function AssistantPanel({ a, view, wide, big, onBig, onClose, onHeadDown 
 
   /** The last question was stopped, or failed, before any words came. */
   const unanswered = !tagging && !a.busy && a.turns.at(-1)?.role === 'user';
-  const canSend = !!input.trim() && !a.busy && (!tagging || !!tags.length);
+  const canSend = !!input.trim() && !a.busy && !a.opening && (!tagging || !!tags.length);
   const send = (text = input) => {
-    if (!text.trim() || a.busy || (tagging && !tags.length)) return;
-    setInput('');
-    if (tagging) void a.change(text, view.label); else a.ask(text, { ...view, screen: readScreen() });
+    if (!text.trim() || a.busy || a.opening || (tagging && !tags.length)) return;
+    // A suggestion chip leaves whatever is half typed alone.
+    const typed = text === input;
+    if (!tagging) { if (a.ask(text, { ...view, screen: readScreen() }) && typed) setInput(''); return; }
+    if (typed) setInput('');
+    // Failed: give the instruction back, unless something new has been typed since.
+    void a.change(text, view.label).then((ok) => { if (!ok) setInput((now) => now || text); });
   };
 
   return (
     <>
       <header className="ra-head" onPointerDown={onHeadDown}>
         {listing && !wide
-          ? <button type="button" className="icon-btn" aria-label="Back to the thread" onClick={() => setListing(false)}><ChevronLeft size={17} /></button>
+          ? <button type="button" className="icon-btn" aria-label="Back to the thread" onClick={() => showThreads(false)}><ChevronLeft size={17} /></button>
           : <span className="reverie-desk-mark"><IconAi size={16} /></span>}
         <span className="ra-titles">
           <b>Reverie Assistant</b>
           <span title={title}>{listing && !wide ? 'All threads' : title}</span>
         </span>
-        {!wide && !listing && <button type="button" className="icon-btn" aria-label="All threads" title="All threads" onClick={() => setListing(true)}><History size={16} /></button>}
-        {!wide && <button type="button" className="icon-btn" aria-label="New thread" title="New thread" onClick={() => { void a.go(null); setListing(false); }}><SquarePen size={16} /></button>}
+        {!wide && !listing && <button type="button" className="icon-btn" aria-label="All threads" title="All threads" onClick={() => showThreads(true)}><History size={16} /></button>}
+        {!wide && <button type="button" className="icon-btn" aria-label="New thread" title="New thread" onClick={() => { void a.go(null); showThreads(false); }}><SquarePen size={16} /></button>}
         {!!a.turns.length && !(listing && !wide) && <Sure label="Clear this thread" sure="Clear?" onSure={() => void a.clear(a.current)}><Eraser size={16} /></Sure>}
         <button type="button" className="icon-btn" aria-label={big ? 'Make smaller' : 'Expand'} title={big ? 'Make smaller' : 'Expand'} onClick={onBig}>{big ? <Minimize2 size={16} /> : <Maximize2 size={16} />}</button>
         <button type="button" className="icon-btn" aria-label="Close" title="Close" onClick={onClose}><IconClose size={16} /></button>
       </header>
       <div className="ra-body">
-        {showList && <ThreadList a={a} onPicked={() => setListing(false)} />}
+        {showList && <ThreadList a={a} onPicked={() => showThreads(false)} problem={!wide ? a.error : null} className={wide ? ' m-fade' : swapped ? ' ra-in-list' : ''} />}
         {(wide || !listing) && (
-          <section className="ra-main">
+          <section className={`ra-main${!wide && swapped ? ' ra-in-main' : ''}`}>
             <div className="ra-log" ref={log} aria-live="polite">
-              {!a.turns.length && !a.live && !a.error && (tagging ? (
-                <div className="ra-empty">
+              {a.opening && !a.turns.length && !a.error && <div className="ra-opening m-fade" role="status" aria-label="Opening the thread"><i /><i /><i /></div>}
+              {!a.opening && !a.turns.length && !a.live && !a.error && (tagging ? (
+                <div className="ra-empty m-fade">
                   <p>{tags.length ? 'Say what to change. Everything else in the message stays as it is.' : 'Press Tag on a message in a chat, then say what to change in it.'}</p>
                   {!!tags.length && <p className="ra-example">I like everything, but make it $200,000.</p>}
                 </div>
               ) : (
-                <div className="ra-empty">
+                <div className="ra-empty m-fade">
                   <p>Ask about what is open, or anything else in your library: other chats, characters, memories, lore, novels and settings.</p>
                   <div className="reverie-desk-chips">
                     {(inChat ? IN_CHAT : ELSEWHERE).map((s) => <button key={s} type="button" className="reverie-chip" onClick={() => send(s)}>{s}</button>)}
@@ -220,31 +249,36 @@ export function AssistantPanel({ a, view, wide, big, onBig, onClose, onHeadDown 
               ))}
               {a.turns.map((t, i) => <Turn key={t.id} t={t} before={t.role === 'user' ? a.turns.slice(0, i).findLast((x) => x.role === 'user') : a.turns[i - 1]} last={i === a.turns.length - 1} a={a} view={view} onGo={(to) => navigate(to)} />)}
               {a.live && (
-                <div className="ra-turn ra-reply">
+                <div className="ra-turn ra-reply m-rise">
                   {!!a.live.steps.length && <Steps steps={a.live.steps} onGo={(to) => navigate(to)} />}
-                  {a.live.text ? <AnswerText text={a.live.text} /> : <p className="ra-wait">{a.live.tagging ? 'Changing it…' : a.live.steps.length ? 'Reading what it found…' : 'Thinking…'}</p>}
+                  {a.live.text ? <AnswerText text={a.live.text} /> : <p className="ra-wait"><AiGlyph busy size={14} /><span key={a.live.steps.length ? 'found' : 'start'} className="m-fade">{a.live.tagging ? 'Changing it…' : a.live.steps.length ? 'Reading what it found…' : 'Thinking…'}</span></p>}
                 </div>
               )}
               {(a.error || unanswered) && (
-                <div className={a.error ? 'ra-error' : 'ra-tools'} role={a.error ? 'alert' : undefined}>
+                <div className={`m-rise ${a.error ? 'ra-error' : 'ra-tools'}`} role={a.error ? 'alert' : undefined}>
                   <span>{a.error ?? 'Stopped before an answer'}</span>
                   {unanswered && <button type="button" className="ra-link" onClick={() => a.ask(a.turns.at(-1)!.text, { ...view, screen: readScreen() }, true)}><RotateCcw size={13} /> Try again</button>}
+                  {/* A tagged edit that failed: the words are back in the box. */}
+                  {tagging && a.error && !!input.trim() && !!tags.length && !a.busy && <button type="button" className="ra-link" onClick={() => send()}><RotateCcw size={13} /> Try again</button>}
+                  {!tagging && a.error && !!a.current && !a.turns.length && <button type="button" className="ra-link" onClick={() => void a.go(a.current)}><RotateCcw size={13} /> Try again</button>}
                 </div>
               )}
             </div>
             <form className="ra-form" onSubmit={(e) => { e.preventDefault(); send(); }}>
+              <div ref={smoothHeight} className="ra-context">
               {tagging ? !!tags.length && (
                 <div className="ra-tags">
                   {tags.map((t) => (
-                    <span key={t.messageId} className="ra-tag"><TagIcon size={12} /><b>{t.name}</b>
+                    <span key={t.messageId} className="ra-tag m-fade"><TagIcon size={12} /><b>{t.name}</b>
                       <span>{(bridge?.read(t.messageId) ?? '').replace(/[*_]/g, '').replace(/\s+/g, ' ').slice(0, 70)}</span>
                       <button type="button" aria-label={`Remove the tag on ${t.name}’s message`} onClick={() => untag(t.messageId)}><IconClose size={12} /></button>
                     </span>
                   ))}
                 </div>
               ) : (
-                <span className="ra-sees" title="The assistant can see this page as you ask"><Eye size={12} /> {[view.label, view.drawer && `${view.drawer} panel`, view.phone && 'phone'].filter(Boolean).join(' · ')}</span>
+                <span className="ra-sees m-fade" title="The assistant can see this page as you ask"><Eye size={12} /> {[view.label, view.drawer && `${view.drawer} panel`, view.phone && 'phone'].filter(Boolean).join(' · ')}</span>
               )}
+              </div>
               <div className="ra-ask">
                 <textarea ref={box} className="reverie-desk-input" rows={1} value={input} aria-label={tagging ? 'What to change' : 'Ask Reverie Assistant'}
                   placeholder={tagging ? (tags.length ? 'What should change?' : 'Tag a message first') : 'Ask anything…'}

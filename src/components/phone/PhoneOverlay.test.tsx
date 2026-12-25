@@ -22,6 +22,8 @@ beforeEach(() => {
   vi.useFakeTimers();
   vi.resetAllMocks();
   localStorage.clear();
+  // No Web Animations: exit transitions finish at once, so assertions see the settled page.
+  (HTMLElement.prototype as any).animate = undefined;
   (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
   phone = viewPhone(emptyPhone('qa-chat', { name: 'Alex', appearance: '' }, Date.now()), Date.now());
   phone.contacts = [{ id: 'sam', name: 'Sam', characterId: 'sam-card' }];
@@ -150,6 +152,32 @@ describe('phone interactions', () => {
     expect(host.querySelector('[role="alert"]')?.textContent).toBe('Comment failed');
     await click(button('Post'));
     expect(phoneApi.comment).toHaveBeenCalledTimes(2);
+    expect(host.querySelector('input')?.value).toBe('');
+  });
+
+  it('never carries a new message draft over to another recipient', async () => {
+    phone.contacts.push({ id: 'kim', name: 'Kim' });
+    phone.threads = [];
+    await mount();
+    await click(button('Contacts'));
+    await click(button('Sam'));
+    await fill('Only for Sam');
+    await click(button('Home'));
+    await click(button('Contacts'));
+    await click([...host.querySelectorAll('.ph-row')].find((r) => r.textContent!.includes('Kim'))!);
+    expect(host.querySelector('input')?.value).toBe('');
+  });
+
+  it('does not offer sent words again on a thread reopened while they were sending', async () => {
+    await mount();
+    await openThread();
+    const pending = deferred<PhoneView>();
+    phoneApi.text.mockReturnValueOnce(pending.promise);
+    await fill('Sent once');
+    await click(host.querySelector('[aria-label="Send"]')!);
+    await click(button('Back'));
+    await click(host.querySelector('.ph-row')!);
+    await act(async () => pending.resolve(phone));
     expect(host.querySelector('input')?.value).toBe('');
   });
 

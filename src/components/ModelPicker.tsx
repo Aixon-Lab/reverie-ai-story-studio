@@ -5,8 +5,10 @@
  * the reasoning-effort levels the model accepts.
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Pin, PinOff, Sparkles, RefreshCw } from 'lucide-react';
+import { Gauge, Pin, PinOff, RefreshCw } from 'lucide-react';
 import { GlobeLoader } from './GlobeLoader';
+import { SoftReveal } from './SoftReveal';
+import { smoothHeight } from './motion/smoothHeight';
 import { api, type ModelInfo } from '../api';
 import {
   formatContext, rankModels, variantsByBase, type ModelSortKey,
@@ -49,6 +51,8 @@ export function ModelPicker({
   const [reasoningOnly, setReasoningOnly] = useState(false);
   const [showAllVariants, setShowAllVariants] = useState(false);
   const forceRefreshRef = useRef(false);
+  /** Which catalog the rows on screen belong to. */
+  const catalogRef = useRef('');
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const useRemoteSearch = provider === 'openrouter' || provider === 'fal';
@@ -58,6 +62,14 @@ export function ModelPicker({
     let cancelled = false;
     const refresh = forceRefreshRef.current;
     forceRefreshRef.current = false;
+    // A search keeps the current rows while it runs; another provider's rows must go.
+    const catalog = `${provider}:${kind}`;
+    if (catalogRef.current !== catalog) {
+      catalogRef.current = catalog;
+      setModels([]);
+      setSource('');
+      setWarn('');
+    }
     setLoading(true);
     api.listModels({ provider, kind, q: remoteQ || undefined, refresh })
       .then((res) => {
@@ -105,6 +117,11 @@ export function ModelPicker({
 
   const efforts = selected?.reasoning?.supportedEfforts ?? [];
   const hasScores = models.some((m) => m.intelligenceIndex != null);
+  const stale = loading && filtered.length > 0;
+  const retry = () => {
+    forceRefreshRef.current = true;
+    setLocalRefresh((n) => n + 1);
+  };
 
   return (
     <div className="model-picker">
@@ -122,10 +139,7 @@ export function ModelPicker({
           disabled={disabled || loading}
           title="Refresh catalog"
           aria-label="Refresh catalog"
-          onClick={() => {
-            forceRefreshRef.current = true;
-            setLocalRefresh((n) => n + 1);
-          }}
+          onClick={retry}
         >
           <RefreshCw size={14} />
         </button>
@@ -166,7 +180,7 @@ export function ModelPicker({
         {variantGroups.size > 0 && (
           <button
             type="button"
-            className={`chip model-filter-chip${showAllVariants ? ' is-active' : ''}`}
+            className={`chip model-filter-chip m-fade${showAllVariants ? ' is-active' : ''}`}
             disabled={disabled}
             onClick={() => setShowAllVariants((v) => !v)}
             title="List :free / :batch / :thinking variants as their own rows"
@@ -176,18 +190,21 @@ export function ModelPicker({
         )}
       </div>
 
-      <div className="model-picker-list" role="listbox" aria-label="Models">
-        {loading && (
+      <div ref={smoothHeight} className={`model-picker-list${stale ? ' is-stale' : ''}`} role="listbox" aria-label="Models" aria-busy={loading || undefined}>
+        {loading && !filtered.length && (
           <p className="t-caption" style={{ padding: 10 }}>
             <GlobeLoader size={14} label="Loading models…" />
           </p>
         )}
         {!loading && !filtered.length && (
-          <p className="t-caption" style={{ padding: 10 }}>
+          <p className="t-caption m-fade" style={{ padding: 10 }} role={warn ? 'alert' : undefined}>
             {warn || 'No models match. Clear the filters, or type a custom id below.'}
+            {warn && (
+              <button type="button" className="btn btn-ghost btn-sm chat-draft-fix" disabled={disabled} onClick={retry}>Retry</button>
+            )}
           </p>
         )}
-        {!loading && filtered.map((m) => {
+        {filtered.map((m) => {
           const active = m.id === value;
           const variants = variantGroups.get(m.id) ?? [];
           const pinned = isPinned?.(m.id) ?? false;
@@ -220,7 +237,7 @@ export function ModelPicker({
                           'Published by OpenRouter; higher is stronger.',
                         ].filter(Boolean).join('\n')}
                       >
-                        <Sparkles size={11} />
+                        <Gauge size={11} />
                         {Math.round(m.intelligenceIndex)}
                       </span>
                     )}
@@ -304,7 +321,7 @@ export function ModelPicker({
         than on every row: the levels a row advertises are information, but the
         one you are actually sending is a setting.
       */}
-      {onEffortChange && efforts.length > 0 && (
+      <SoftReveal show={!!onEffortChange && efforts.length > 0}>
         <div className="model-effort">
           <div className="model-effort-head">
             <label className="field-label" style={{ marginBottom: 0 }}>Reasoning effort</label>
@@ -321,7 +338,7 @@ export function ModelPicker({
                 className={`chip model-effort-chip${!effort ? ' is-active' : ''}`}
                 disabled={disabled}
                 title="Send no effort setting — the model uses its own default"
-                onClick={() => onEffortChange(null)}
+                onClick={() => onEffortChange?.(null)}
               >
                 Default{selected?.reasoning?.defaultEffort ? ` (${selected.reasoning.defaultEffort})` : ''}
               </button>
@@ -332,7 +349,7 @@ export function ModelPicker({
                 type="button"
                 className={`chip model-effort-chip${effort === lvl ? ' is-active' : ''}`}
                 disabled={disabled}
-                onClick={() => onEffortChange(lvl)}
+                onClick={() => onEffortChange?.(lvl)}
               >
                 {lvl}
               </button>
@@ -343,7 +360,7 @@ export function ModelPicker({
             count is not. Slower and dearer, usually sharper.
           </p>
         </div>
-      )}
+      </SoftReveal>
 
       <label className="field-label" style={{ marginTop: 12 }}>Selected / custom model id</label>
       <input
@@ -364,9 +381,13 @@ export function ModelPicker({
           </>
         )}
       </p>
-      {warn && !loading && (
-        <p className="t-caption" style={{ marginTop: 4, color: 'var(--ink-muted)' }}>{warn}</p>
-      )}
+      {/* With an empty list the same warning is already shown inside it. */}
+      <SoftReveal show={!!warn && !loading && filtered.length > 0}>
+        <p className="t-caption" style={{ marginTop: 4, color: 'var(--ink-muted)' }}>
+          {warn}
+          <button type="button" className="btn btn-ghost btn-sm chat-draft-fix" disabled={disabled} onClick={retry}>Retry</button>
+        </p>
+      </SoftReveal>
     </div>
   );
 }

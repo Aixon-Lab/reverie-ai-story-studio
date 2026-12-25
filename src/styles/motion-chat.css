@@ -1,0 +1,102 @@
+/* Motion additions: chat. Tokens and rules live in ./motion.css */
+
+/* ---- composer and transcript ---- */
+/* The floating composer's growth is added under the last message. */
+.chat-page .chat-messages { padding-bottom: calc(168px + var(--composer-extra, 0px)); }
+@media (max-width: 1100px), (hover: none) and (pointer: coarse) {
+  .chat-page .chat-messages {
+    padding-bottom: calc(210px + var(--composer-extra, 0px) + env(safe-area-inset-bottom, 0px) + var(--kb-inset, 0px));
+  }
+}
+.composer-extras .chat-error-banner { max-height: 30vh; overflow-y: auto; }
+.chat-note { color: var(--accent); white-space: pre-wrap; }
+.chat-note.is-danger, .chat-save-state.is-danger { color: var(--danger); }
+.chat-save-state.is-ok { color: var(--accent); }
+.chat-save-state > .btn, .chat-draft-fix { margin-left: 8px; }
+.composer-send-slot { flex: none; }
+.chat-glyph { display: inline-flex; align-items: center; justify-content: center; }
+.turn-mode-label.m-stack > * { justify-content: flex-start; white-space: nowrap; }
+/* Reserves the pager's height under a reply that is still streaming. */
+.chat-pager-space { margin-top: 8px; visibility: hidden; }
+.msg-row { transition: opacity var(--dur-slow) var(--ease-out); }
+.cast-member-row { transition: background-color var(--ease-micro), opacity var(--dur-slow) var(--ease-out); }
+.header-cast-stack > .header-cast-avatar {
+  transition: transform var(--ease-micro), margin var(--spring-base-t) var(--spring-base);
+}
+
+/* ---- header ---- */
+/* Phone overflow menu: desktop flattens this box, so the animation never shows there. */
+.chat-header-tools.is-open {
+  --m-from-scale: 0.96;
+  transform-origin: top right;
+  animation: motion-in-fade var(--dur-fast) var(--ease-out) backwards, motion-in-move var(--spring-quick-t) var(--spring-quick) backwards;
+}
+.chat-switch-error {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 45;
+  width: max-content;
+  max-width: 280px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--danger) 45%, transparent);
+  background: var(--surface-0);
+  color: var(--danger);
+  font-size: 12px;
+}
+
+/* ---- the "As" ring travels to whoever you are now ---- */
+.play-as-row.m-pill::before {
+  z-index: 1;
+  border: 1.5px solid var(--accent);
+  border-radius: 11px;
+  background: transparent;
+  box-shadow: 0 0 14px color-mix(in srgb, var(--accent) 35%, transparent);
+}
+.play-as-row.m-pill .play-as-chip.is-active .avatar { box-shadow: none; }
+
+/* ---- rail ---- */
+.rail-tabs.m-underline { --ind-color: var(--ink); }
+.rail-tabs.m-underline > .rail-tab[data-active] { border-bottom-color: transparent; }
+
+/* ---- direction sheet on phones: travel past its bottom inset ---- */
+.direction-pop.is-sheet { --m-from-y: calc(100% + 24px); --m-to-y: calc(100% + 24px); }
+@media (prefers-reduced-motion: reduce) {
+  .direction-pop.is-sheet { --m-from-y: 0; --m-to-y: 0; }
+  .chat-header-tools.is-open { --m-from-scale: 1; }
+}
+
+/* ---- page states ---- */
+.chat-load-error {
+  flex: 1;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 24px;
+  text-align: center;
+  color: var(--ink-muted);
+}
+.chat-load-error .t-heading { color: var(--ink); }
+.chat-load-error-actions, .chat-banner-actions { display: inline-flex; gap: 8px; }
+.chat-banner-actions { margin-left: auto; }
+.mind-scroll > .soft-reveal { flex-shrink: 0; }
+.mind-scroll .soft-reveal .mind-banner { margin: 0; }
+
+/* ---- author's note, genesis ---- */
+.chat-note-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 30px; }
+.genesis-modal:focus { outline: none; }
+
+/* ---- model picker: previous results stay, dimmed, while a search runs ---- */
+.model-picker-list { transition: opacity var(--dur-base) var(--ease-out); }
+.model-picker-list.is-stale { opacity: 0.55; }
+
+/* ---- fixes for wrappers added above ---- */
+.composer-send-cluster .composer-send-slot > .btn { flex-shrink: 0; height: 34px; min-height: 34px; }
+/* .m-stack sets display, so the phone rule that hides the label has to be repeated. */
+@media (max-width: 1100px), (hover: none) and (pointer: coarse) {
+  .turn-mode-label.m-stack { display: none; }
+}

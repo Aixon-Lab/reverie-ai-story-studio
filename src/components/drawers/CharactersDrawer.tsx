@@ -6,6 +6,7 @@ import { useApp } from '../../store';
 import { Avatar } from '../Avatar';
 import { DrawerHeader } from './DrawerHost';
 import { useConfirm } from '../ConfirmDialog';
+import { SoftReveal } from '../SoftReveal';
 import { characterBlurb, groupBlurb } from '../../lib/characterBlurb';
 
 export function CharactersDrawer({ onClose }: { onClose: () => void }) {
@@ -14,6 +15,7 @@ export function CharactersDrawer({ onClose }: { onClose: () => void }) {
   const nav = useNavigate();
   const [q, setQ] = useState('');
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [error, setError] = useState('');
 
   const filtered = useMemo(() => {
     const needle = q.trim().toLowerCase();
@@ -24,19 +26,29 @@ export function CharactersDrawer({ onClose }: { onClose: () => void }) {
     });
   }, [characters, q]);
 
-  async function startSolo(characterId: string, title: string) {
-    const chat = await api.createChat({ characterId, title });
-    await refreshChats();
-    setDrawer(null);
-    nav(`/chat/${chat.id}`);
+  /** One action at a time: a second click cannot make a second chat. */
+  async function attempt(id: string, work: () => Promise<void>, failed: string) {
+    if (busyId) return;
+    setBusyId(id);
+    setError('');
+    try {
+      await work();
+    } catch (err: any) {
+      setError(err?.message ? `${failed} ${err.message}` : failed);
+    } finally {
+      setBusyId(null);
+    }
   }
 
-  async function startGroup(groupId: string, title: string) {
-    const chat = await api.createChat({ groupId, title });
-    await refreshChats();
-    setDrawer(null);
-    nav(`/chat/${chat.id}`);
-  }
+  const start = (id: string, body: { characterId?: string; groupId?: string; title: string }) =>
+    attempt(id, async () => {
+      const chat = await api.createChat(body);
+      await refreshChats();
+      setDrawer(null);
+      nav(`/chat/${chat.id}`);
+    }, 'Could not start the chat.');
+  const startSolo = (characterId: string, title: string) => start(characterId, { characterId, title });
+  const startGroup = (groupId: string, title: string) => start(groupId, { groupId, title });
 
   async function deletePermanently(id: string, name: string) {
     const ok = await confirm({
@@ -46,14 +58,11 @@ export function CharactersDrawer({ onClose }: { onClose: () => void }) {
       danger: true,
     });
     if (!ok) return;
-    setBusyId(id);
-    try {
+    await attempt(id, async () => {
       await api.deleteCharacter(id);
       await refreshCharacters();
       await refreshGroups();
-    } finally {
-      setBusyId(null);
-    }
+    }, 'Could not delete the character.');
   }
 
   return (
@@ -72,6 +81,7 @@ export function CharactersDrawer({ onClose }: { onClose: () => void }) {
           Open Character Creator
         </button>
         <input className="input" placeholder="Search…" value={q} onChange={(e) => setQ(e.target.value)} />
+        <SoftReveal show={!!error}><p className="t-caption drawer-error" role="alert">{error}</p></SoftReveal>
 
         {groups.length > 0 && (
           <>
@@ -82,6 +92,7 @@ export function CharactersDrawer({ onClose }: { onClose: () => void }) {
                   key={g.id}
                   type="button"
                   className="drawer-card"
+                  disabled={busyId === g.id}
                   onClick={() => void startGroup(g.id, g.name)}
                 >
                   <Avatar name={g.name} size={40} />
@@ -102,6 +113,7 @@ export function CharactersDrawer({ onClose }: { onClose: () => void }) {
               <button
                 type="button"
                 className="drawer-card-main"
+                disabled={busyId === c.id}
                 onClick={() => void startSolo(c.id, c.name)}
               >
                 <Avatar src={c.avatar} name={c.name} size={40} characterId={c.id} />
@@ -131,7 +143,7 @@ export function CharactersDrawer({ onClose }: { onClose: () => void }) {
             </div>
           ))}
         </div>
-        {!filtered.length && <p className="t-caption">No characters match.</p>}
+        {!filtered.length && <p className="t-caption">{characters.length ? 'No characters match.' : 'No characters yet. Make one in the Character Creator.'}</p>}
       </div>
     </>
   );

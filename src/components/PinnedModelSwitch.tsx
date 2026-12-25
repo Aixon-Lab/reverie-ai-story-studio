@@ -10,8 +10,8 @@ import { AnimatePresence, motion } from 'framer-motion';
 import { Check, ChevronDown } from 'lucide-react';
 import type { PinnedModel } from '@shared/types';
 import { useApp } from '../store';
-
-const EASE = [0.22, 0.61, 0.36, 1] as const;
+import { fade, spring } from '../lib/motion';
+import { Presence } from './motion/Presence';
 
 /** `anthropic/claude-opus-4.5` → `claude-opus-4.5`; keeps chips readable. */
 export function shortModelName(model: string, label?: string): string {
@@ -27,7 +27,14 @@ function samePin(a: PinnedModel, provider: string, model: string): boolean {
 export function PinnedModelSwitch({ disabled }: { disabled?: boolean }) {
   const { settings, saveSettings } = useApp();
   const [open, setOpen] = useState(false);
+  const [error, setError] = useState('');
   const ref = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!error) return;
+    const t = window.setTimeout(() => setError(''), 5000);
+    return () => window.clearTimeout(t);
+  }, [error]);
 
   useEffect(() => {
     if (!open) return;
@@ -54,16 +61,21 @@ export function PinnedModelSwitch({ disabled }: { disabled?: boolean }) {
 
   async function switchTo(pin: PinnedModel) {
     setOpen(false);
-    await saveSettings({
-      textConnection: {
-        ...settings!.textConnection,
-        provider: pin.provider,
-        model: pin.model,
-        // Effort travels with the pin: a model pinned at high is a different
-        // thing from the same model at default, and that is usually the point.
-        reasoningEffort: pin.reasoningEffort ?? null,
-      },
-    });
+    setError('');
+    try {
+      await saveSettings({
+        textConnection: {
+          ...settings!.textConnection,
+          provider: pin.provider,
+          model: pin.model,
+          // Effort travels with the pin: a model pinned at high is a different
+          // thing from the same model at default, and that is usually the point.
+          reasoningEffort: pin.reasoningEffort ?? null,
+        },
+      });
+    } catch (err: any) {
+      setError(`Model not switched: ${err?.message ?? 'no connection'}.`);
+    }
   }
 
   return (
@@ -77,7 +89,7 @@ export function PinnedModelSwitch({ disabled }: { disabled?: boolean }) {
         title={`Model: ${current.model}${current.reasoningEffort ? ` · ${current.reasoningEffort}` : ''}\nClick to switch between pinned models`}
         onClick={() => setOpen((o) => !o)}
       >
-        <span className="model-switch-label">
+        <span key={current.model} className="model-switch-label m-fade">
           {shortModelName(current.model, activePin?.label)}
         </span>
         {current.reasoningEffort && (
@@ -92,8 +104,9 @@ export function PinnedModelSwitch({ disabled }: { disabled?: boolean }) {
             role="listbox"
             initial={{ opacity: 0, y: -6, scale: 0.96 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: -4, scale: 0.98 }}
-            transition={{ duration: 0.16, ease: EASE }}
+            exit={{ opacity: 0, y: -4, scale: 0.98, transition: fade.fast }}
+            transition={spring.quick}
+            style={{ transformOrigin: 'top right' }}
           >
             {pins.map((pin) => {
               const selected = samePin(pin, current.provider, current.model);
@@ -128,6 +141,9 @@ export function PinnedModelSwitch({ disabled }: { disabled?: boolean }) {
           </motion.ul>
         )}
       </AnimatePresence>
+      <Presence>
+        {error && <p className="chat-switch-error m-pop m-pop-tr" role="alert">{error}</p>}
+      </Presence>
     </div>
   );
 }

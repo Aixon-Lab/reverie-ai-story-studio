@@ -2,6 +2,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { MindView } from '../../../shared/mind/compose';
 import { api } from '../../api';
+import { SoftReveal } from '../SoftReveal';
+import { AiGlyph } from '../motion/AiGlyph';
 import './mind.css';
 
 const OFTEN = { 1: 'Once', 2: 'More than once', 3: 'For years' } as const;
@@ -13,20 +15,27 @@ export function LifePanel({ chatId, characterId, name }: { chatId: string; chara
   const [error, setError] = useState('');
   const [writing, setWriting] = useState(false);
   const turn = useRef(0);
+  /** Counts failures so polling carries on after one. */
+  const [failures, setFailures] = useState(0);
 
   const load = useCallback(async (job: () => Promise<MindView>) => {
     const mine = ++turn.current;
-    setError('');
+    // The old error stays until something succeeds, so a failing poll does not blink.
     try {
       const next = await job();
-      if (turn.current === mine) setView(next);
+      if (turn.current !== mine) return;
+      setError('');
+      setView(next);
     } catch (err: any) {
-      if (turn.current === mine) setError(err?.message ?? 'Could not read this mind.');
+      if (turn.current !== mine) return;
+      setError(err?.message ?? 'Could not read this mind.');
+      setFailures((n) => n + 1);
     }
   }, []);
 
   useEffect(() => {
     setView(null);
+    setError('');
     setWriting(false);
     void load(() => api.mind.get(chatId, characterId));
     return () => { turn.current++; };
@@ -36,20 +45,34 @@ export function LifePanel({ chatId, characterId, name }: { chatId: string; chara
     if (!view?.forming) return;
     const t = window.setTimeout(() => void load(() => api.mind.get(chatId, characterId)), 4000);
     return () => window.clearTimeout(t);
-  }, [view, chatId, characterId, load]);
+  }, [view, failures, chatId, characterId, load]);
 
   async function write() {
+    setError('');
     setWriting(true);
     await load(() => api.mind.form(chatId, characterId));
     setWriting(false);
   }
 
-  if (!view) return <div className="life"><p className="t-caption" role="status">{error || 'Reading…'}</p></div>;
+  if (!view) {
+    return (
+      <div className="life m-fade">
+        {error ? (
+          <div className="page-error" role="alert">
+            <p>{error}</p>
+            <button type="button" className="btn btn-secondary btn-sm" onClick={() => { setError(''); void load(() => api.mind.get(chatId, characterId)); }}>
+              Retry
+            </button>
+          </div>
+        ) : <p className="t-caption" role="status">Reading…</p>}
+      </div>
+    );
+  }
   const busy = writing || view.forming;
 
   return (
-    <div className="life">
-      {error && <p className="life-error" role="alert">{error}</p>}
+    <div className="life m-fade">
+      <SoftReveal show={!!error}><p className="life-error" role="alert">{error}</p></SoftReveal>
       {view.moment && (
         <section className="panel life-moment" aria-label="Right now">
           <h2 className="t-label">Right now</h2>
@@ -73,7 +96,10 @@ export function LifePanel({ chatId, characterId, name }: { chatId: string; chara
           <div className="life-head">
             <h2 className="t-label">Before this story</h2>
             <button type="button" className="btn btn-ghost btn-sm" disabled={busy} onClick={() => void write()}>
-              {busy ? 'Writing…' : view.formed ? 'Write again' : 'Write their life'}
+              <span className="m-stack">
+                <span data-off={busy ? '' : undefined}><AiGlyph size={14} /> {view.formed ? 'Write again' : 'Write their life'}</span>
+                <span data-off={busy ? undefined : ''}>{busy && <AiGlyph busy size={14} />} Writing…</span>
+              </span>
             </button>
           </div>
           {view.formed ? (

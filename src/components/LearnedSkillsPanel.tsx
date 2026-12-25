@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import { learningStage, type LearnedTechnique } from '../../shared/brain/learning';
+import { SoftReveal } from './SoftReveal';
 
 export function LearnedSkillsPanel({ techniques, characterName, onMute }: {
   techniques: LearnedTechnique[];
@@ -20,13 +21,13 @@ export function LearnedSkillsPanel({ techniques, characterName, onMute }: {
     }
     return [...map].sort(([a], [b]) => a.localeCompare(b));
   }, [techniques, query]);
-  return <div className="mind-learning">
+  return <div className="mind-learning m-fade">
     <section className="mind-block">
       <h2 className="t-label">What {characterName} has learned here</h2>
       <p className="t-caption">Specific techniques gained in this conversation. Lessons become practice only when the story shows an attempt; successful attempts build experience. Your shared Skills library remains available separately.</p>
       <input className="input" aria-label="Search learned skills" placeholder="Search a skill, technique, or condition…"
         value={query} onChange={e => setQuery(e.target.value)} />
-      {error && <p role="alert" className="t-caption">{error}</p>}
+      <SoftReveal show={!!error}><p role="alert" className="t-caption page-field-error">{error}</p></SoftReveal>
     </section>
     {!techniques.length && <section className="mind-block"><p>No techniques learned yet. Teaching, observation, practice, and corrections are recorded as memory forms. Use “Read this conversation” to revisit earlier lessons.</p></section>}
     {!!techniques.length && !groups.length && <p className="t-caption">No matching techniques.</p>}

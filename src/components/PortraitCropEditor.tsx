@@ -16,15 +16,16 @@ import {
   FlipHorizontal2,
   FlipVertical2,
   Focus,
+  Grip,
   Lightbulb,
   Maximize2,
   Moon,
   Palette,
   RotateCcw,
   RotateCw,
-  Sparkles,
   Sun,
   SunMedium,
+  SwatchBook,
   Thermometer,
   Waves,
   X,
@@ -32,6 +33,9 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import { GlobeLoader } from './GlobeLoader';
+import { SoftReveal } from './SoftReveal';
+import { Presence } from './motion/Presence';
+import { useModal } from './pageKit';
 import {
   clamp,
   clampCropOffsets,
@@ -72,7 +76,7 @@ const TOOLS: { id: ToolId; label: string; Icon: typeof SunMedium }[] = [
   { id: 'color', label: 'Color', Icon: Palette },
   { id: 'detail', label: 'Detail', Icon: Focus },
   { id: 'effects', label: 'Effects', Icon: Eclipse },
-  { id: 'filters', label: 'Looks', Icon: Sparkles },
+  { id: 'filters', label: 'Looks', Icon: SwatchBook },
   { id: 'rotate', label: 'Turn', Icon: RotateCw },
 ];
 
@@ -108,7 +112,7 @@ const DETAIL_SLIDERS: SliderDef[] = [
 const EFFECT_SLIDERS: SliderDef[] = [
   { key: 'fade', label: 'Fade', min: 0, max: 100, Icon: Waves },
   { key: 'vignette', label: 'Vignette', min: 0, max: 100, Icon: Eclipse },
-  { key: 'grain', label: 'Grain', min: 0, max: 100, Icon: Sparkles },
+  { key: 'grain', label: 'Grain', min: 0, max: 100, Icon: Grip },
 ];
 
 export function PortraitCropEditor({
@@ -133,11 +137,17 @@ export function PortraitCropEditor({
   const [error, setError] = useState('');
   const [dragging, setDragging] = useState(false);
   const [ready, setReady] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  /** What "All" wiped, offered back until something else changes. */
+  const [reset, setReset] = useState<{ before: PortraitEditState; after: PortraitEditState } | null>(null);
+  const dialogRef = useModal(() => { if (!busy) onCancel(); });
 
   // Load image
   useEffect(() => {
     let cancelled = false;
     setReady(false);
+    setSrcSize(null);
+    imgRef.current = null;
     setEdit(defaultPortraitEdit());
     setTool('crop');
     setError('');
@@ -156,7 +166,7 @@ export function PortraitCropEditor({
       cancelled = true;
       imgRef.current = null;
     };
-  }, [imageUrl]);
+  }, [imageUrl, attempt]);
 
   // Measure frame
   useEffect(() => {
@@ -274,7 +284,8 @@ export function PortraitCropEditor({
   }, [ready]);
 
   function onPointerDown(e: React.PointerEvent) {
-    if (tool !== 'crop' || !workSize) return;
+    // Not ready: leave the press to the "Try again" button inside the frame.
+    if (!ready || tool !== 'crop' || !workSize) return;
     if (e.button !== 0) return;
     e.preventDefault();
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
@@ -352,7 +363,9 @@ export function PortraitCropEditor({
   }
 
   function resetAll() {
-    setEdit(defaultPortraitEdit());
+    const after = defaultPortraitEdit();
+    setReset({ before: edit, after });
+    setEdit(after);
     setTool('crop');
   }
 
@@ -432,8 +445,8 @@ export function PortraitCropEditor({
   const cropCursor = tool === 'crop' ? (dragging ? 'grabbing' : 'grab') : 'default';
 
   return (
-    <div className="creator-modal-backdrop photo-editor-backdrop" role="dialog" aria-label={title}>
-      <div className="creator-modal photo-editor-modal">
+    <div className="creator-modal-backdrop photo-editor-backdrop m-scrim">
+      <div ref={dialogRef} className="creator-modal photo-editor-modal m-dialog" role="dialog" aria-modal="true" aria-label={title}>
         <div className="photo-editor-header">
           <h2 className="t-heading">{title}</h2>
           <p className="t-caption">
@@ -451,11 +464,22 @@ export function PortraitCropEditor({
           style={{ touchAction: 'none', cursor: cropCursor }}
         >
           <canvas ref={canvasRef} className="photo-editor-canvas" />
-          {!ready && (
-            <div className="creator-crop-loading t-caption">
-              <GlobeLoader size={22} label="Loading image…" />
-            </div>
-          )}
+          <Presence>
+            {!ready && (
+              <div className="creator-crop-loading t-caption m-fade">
+                {error ? (
+                  <div className="photo-editor-failed" role="alert">
+                    <p>{error}</p>
+                    <button type="button" className="btn btn-secondary btn-sm" onClick={() => { setError(''); setAttempt((n) => n + 1); }}>
+                      Try again
+                    </button>
+                  </div>
+                ) : (
+                  <GlobeLoader size={22} label="Loading image…" />
+                )}
+              </div>
+            )}
+          </Presence>
           {tool === 'crop' && (
             <div className="creator-crop-guides" aria-hidden>
               <span /><span /><span /><span />
@@ -484,6 +508,7 @@ export function PortraitCropEditor({
 
         {/* Tool panel */}
         <div className="photo-editor-panel">
+          <div key={tool} className="m-fade">
           {tool === 'crop' && (
             <>
               <div className="creator-crop-zoom-row">
@@ -613,19 +638,28 @@ export function PortraitCropEditor({
               </p>
             </div>
           )}
+          </div>
         </div>
 
-        {error && (
-          <p className="t-caption" style={{ color: 'var(--danger)', marginTop: 8 }}>{error}</p>
-        )}
+        <SoftReveal show={ready && !!error}>
+          <p className="t-caption page-field-error" role="alert">{error}</p>
+        </SoftReveal>
 
         <div className="btn-row photo-editor-actions">
           <div className="btn-row" style={{ gap: 6 }}>
             <button type="button" className="btn btn-ghost btn-sm" onClick={resetTool} title="Reset current tool">
               Reset tool
             </button>
-            <button type="button" className="btn btn-ghost btn-sm" onClick={resetAll} title="Reset everything">
-              <RotateCcw size={14} /> All
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              onClick={() => { if (reset && edit === reset.after) { setEdit(reset.before); setReset(null); } else resetAll(); }}
+              title={reset && edit === reset.after ? 'Bring back your edits' : 'Reset everything'}
+            >
+              <span className="m-stack">
+                <span data-off={reset && edit === reset.after ? '' : undefined}><RotateCcw size={14} /> All</span>
+                <span data-off={reset && edit === reset.after ? undefined : ''}>Undo</span>
+              </span>
             </button>
           </div>
           <div className="btn-row">
@@ -637,8 +671,12 @@ export function PortraitCropEditor({
               className="btn btn-primary"
               onClick={() => void handleApply()}
               disabled={busy || !ready}
+              aria-busy={busy}
             >
-              {busy ? <GlobeLoader size={16} /> : <Check size={16} />} {busy ? 'Applying…' : applyLabel}
+              <span className="m-stack">
+                <span data-off={busy ? '' : undefined}><Check size={16} /> {applyLabel}</span>
+                <span data-off={busy ? undefined : ''}>{busy && <GlobeLoader size={16} />} Applying…</span>
+              </span>
             </button>
           </div>
         </div>

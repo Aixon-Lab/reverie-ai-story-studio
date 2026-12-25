@@ -25,6 +25,15 @@ export interface PortraitFloatItem {
   h: number;
 }
 
+type SettingsPatch = Partial<AppSettings> | ((current: AppSettings) => Partial<AppSettings>);
+let settingsQueue: Promise<unknown> = Promise.resolve();
+function queueSettings(work: () => Promise<void>) {
+  const run = settingsQueue.then(work);
+  // Also marks `run` as handled for callers that do not wait; those who do still see the failure.
+  settingsQueue = run.catch(() => {});
+  return run;
+}
+
 interface AppState {
   loaded: boolean;
   settings: AppSettings | null;
@@ -49,7 +58,16 @@ interface AppState {
   refreshCharacters: () => Promise<void>;
   refreshGroups: () => Promise<void>;
   refreshLorebooks: () => Promise<void>;
-  saveSettings: (patch: Partial<AppSettings>) => Promise<void>;
+  /**
+   * Saves run one at a time, in call order. Pass a function when the patch spreads
+   * an existing block, so it is built from the settings in force when it is sent.
+   */
+  saveSettings: (patch: SettingsPatch) => Promise<void>;
+  /** The last save that failed, until it is retried or saved over. */
+  settingsError: { message: string; keys: string[]; patch: SettingsPatch } | null;
+  /** Sends the failed patch again, unless something newer has replaced it by its turn. */
+  retrySettings: () => Promise<void>;
+  dismissSettingsError: () => void;
   activePreset: () => Preset | null;
   patchActivePreset: (patch: Partial<Preset>) => void;
   commitActivePreset: () => Promise<void>;
@@ -71,7 +89,23 @@ interface AppState {
   resizePortrait: (id: string, w: number, h: number) => void;
 }
 
-export const useApp = create<AppState>((set, get) => ({
+let presetQueue: Promise<unknown> = Promise.resolve();
+
+export const useApp = create<AppState>((set, get) => {
+  async function send(patch: SettingsPatch) {
+    let keys: string[] = [];
+    try {
+      const next = typeof patch === 'function' ? patch(get().settings!) : patch;
+      keys = Object.keys(next);
+      set({ settings: await api.saveSettings(next) });
+    } catch (err: any) {
+      set({ settingsError: { message: err?.message || 'Could not save.', keys, patch } });
+      throw err;
+    }
+    if (get().settingsError?.keys.some((k) => keys.includes(k))) set({ settingsError: null });
+  }
+
+  return {
   loaded: false,
   settings: null,
   presets: [],
@@ -107,9 +141,13 @@ export const useApp = create<AppState>((set, get) => ({
   refreshGroups: async () => set({ groups: await api.listGroups() }),
   refreshLorebooks: async () => set({ lorebooks: await api.listLorebooks() }),
 
-  saveSettings: async (patch) => {
-    set({ settings: await api.saveSettings(patch) });
-  },
+  settingsError: null,
+  saveSettings: (patch) => queueSettings(() => send(patch)),
+  retrySettings: () => queueSettings(async () => {
+    const failed = get().settingsError;
+    if (failed) await send(failed.patch);
+  }),
+  dismissSettingsError: () => set({ settingsError: null }),
 
   activePreset: () => {
     const { settings, presets } = get();
@@ -125,11 +163,25 @@ export const useApp = create<AppState>((set, get) => ({
     });
   },
 
-  commitActivePreset: async () => {
-    const preset = get().activePreset();
-    if (!preset) return;
-    const saved = await api.updatePreset(preset.id, preset);
-    set({ presets: get().presets.map((p) => (p.id === saved.id ? saved : p)) });
+  commitActivePreset: () => {
+    // One save at a time. Which preset is fixed now (the user may switch before
+    // its turn); what it contains is read when its turn comes.
+    const id = get().activePreset()?.id;
+    const run = presetQueue.then(async () => {
+      const preset = get().presets.find((p) => p.id === id);
+      if (!preset) return;
+      const saved = await api.updatePreset(preset.id, preset);
+      set({
+        presets: get().presets.map((p) => {
+          if (p.id !== saved.id) return p;
+          // Whatever changed while the request was out is newer than the reply.
+          const newer = Object.fromEntries(Object.entries(p).filter(([k, v]) => v !== preset[k as keyof Preset]));
+          return { ...saved, ...newer };
+        }),
+      });
+    });
+    presetQueue = run.catch(() => {});
+    return run;
   },
 
   setActivePresetId: async (id) => {
@@ -226,4 +278,5 @@ export const useApp = create<AppState>((set, get) => ({
       return { ...f, w, h, x: pos.x, y: pos.y };
     }),
   })),
-}));
+};
+});

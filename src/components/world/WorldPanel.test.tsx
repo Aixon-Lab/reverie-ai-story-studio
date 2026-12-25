@@ -48,6 +48,8 @@ beforeEach(() => {
   vi.useFakeTimers();
   vi.resetAllMocks();
   (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+  // No Web Animations: exit transitions finish at once, so assertions see the settled page.
+  (HTMLElement.prototype as any).animate = undefined;
   worldApi.get.mockImplementation(async (_id: string, curtain: boolean) => (curtain ? lifted : open));
   host = document.createElement('div');
   document.body.append(host);

@@ -71,5 +71,5 @@ export function describeView(path: string, names: { chats: { id: string; title: 
     : /^\/mind\/./.test(path) ? `${names.characters.find((c) => c.id === part(3))?.name ?? 'The cast'}’s mind${chat ? ` in ${chat}` : ''}`
       : /^\/(creator|character)\/./.test(path) ? `${names.characters.find((c) => c.id === part(2))?.name ?? 'A character'}’s sheet`
         : PAGES.find(([re]) => re.test(path))?.[1] ?? 'Reverie';
-  return { path, label, drawer: drawer ? PANELS[drawer] ?? drawer : undefined, phone: !!document.querySelector('.ph-frame') };
+  return { path, label, drawer: drawer ? PANELS[drawer] ?? drawer : undefined, phone: !!document.querySelector('.ph-frame:not(.is-away)') };
 }

@@ -35,8 +35,8 @@
   --font: 'Geist', system-ui, -apple-system, sans-serif;
   --font-brand: 'Orbitron', 'Geist', system-ui, sans-serif;
   --shadow-float: 0 24px 80px rgba(0, 0, 0, 0.55);
-  --ease-micro: 150ms ease-out;
-  --ease-layout: 300ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  --ease-micro: 120ms cubic-bezier(0.25, 0.1, 0.25, 1);
+  --ease-layout: var(--spring-base-t) var(--spring-base);
 }
 
 * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -88,7 +88,9 @@ body {
 .btn-primary:hover:not(:disabled) { opacity: 0.88; }
 /* The AI globe and the loader are drawn in light yellow; on a white button they
    take the button's own ink instead, or they vanish. */
-.btn-primary .icon-ai circle { fill: currentColor; }
+.ph-primary .icon-ai circle, .ph-primary .globe-loader-dot { fill: currentColor; }
+.btn-primary .icon-ai circle { fill: currentColor; stroke: currentColor; stroke-width: 0.9; }
+.btn-primary .globe-loader-dot { stroke: currentColor; stroke-width: 0.6; }
 .btn-primary .globe-loader { color: inherit; }
 .btn-secondary { border-color: var(--hairline-strong); }
 .btn-secondary:hover:not(:disabled) { border-color: var(--ink); background: var(--surface-glass-hover); }
@@ -4072,14 +4074,6 @@ label { cursor: default; }
 }
 
 /* Smooth layout inserts (Write Me draft, notes, errors, etc.) */
-.soft-reveal {
-  will-change: height, opacity;
-}
-.soft-reveal-inner {
-  /* keeps content from clipping during height animation */
-  min-height: 0;
-}
-
 /* Inline chat error — compact banner, never a lone status code in the void */
 .chat-error-banner {
   display: flex;
@@ -4719,6 +4713,8 @@ label { cursor: default; }
   font-size: 11.5px; color: var(--ink-faint);
 }
 .vault-strength > span { flex-shrink: 0; }
+.vault-strength-label { justify-items: end; }
+.vault-strength-label > span { gap: 4px; }
 .vault-strength-track {
   flex: 1; min-width: 0; height: 3px; overflow: hidden;
   background: var(--hairline);
@@ -4898,7 +4894,6 @@ label { cursor: default; }
   background: rgba(0, 0, 0, 0.72);
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
-  animation: confirm-fade 120ms ease;
 }
 .confirm-modal {
   width: min(420px, 100%);
@@ -4909,7 +4904,6 @@ label { cursor: default; }
   background: #161616;
   color: #ffffff;
   box-shadow: 0 24px 80px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(255, 255, 255, 0.04) inset;
-  animation: confirm-rise 140ms cubic-bezier(0.2, 0.8, 0.3, 1);
 }
 .confirm-modal.is-danger {
   border-color: color-mix(in srgb, #ff5d4d 42%, rgba(255, 255, 255, 0.14));
@@ -4984,15 +4978,6 @@ label { cursor: default; }
   filter: brightness(1.08);
   background: #ff6d5e;
   border-color: #ff6d5e;
-}
-
-@keyframes confirm-fade { from { opacity: 0; } to { opacity: 1; } }
-@keyframes confirm-rise {
-  from { opacity: 0; transform: translateY(8px) scale(0.985); }
-  to { opacity: 1; transform: none; }
-}
-@media (prefers-reduced-motion: reduce) {
-  .confirm-backdrop, .confirm-modal { animation: none; }
 }
 
 /* Group card: delete reveals on hover, like the character cards. */
@@ -6188,3 +6173,15 @@ html.is-mobile-chrome .chat-header-tools.is-open {
     transform: scale(1);
   }
 }
+
+/* ---- shell states and motion ---- */
+.shell-load-error {
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px;
+  height: 100%; padding: 24px; text-align: center;
+}
+.rail-error { margin: 0 12px 8px; font-size: 12px; line-height: 1.45; color: var(--danger); }
+.rail-more-chevron { transition: rotate var(--spring-quick-t) var(--spring-quick), transform var(--spring-quick-t) var(--spring-quick); }
+/* The rail's contents cross over while its width travels. */
+.left-rail:not(.left-rail-collapsed) > * { animation: motion-in-fade var(--dur-slow) var(--ease-out) backwards; }
+.left-rail-collapsed > * { animation: motion-in-fade var(--dur-slow) var(--ease-out) backwards; }
+.rail-row:focus-visible .rail-delete, .rail-delete:focus-visible { opacity: 1; }

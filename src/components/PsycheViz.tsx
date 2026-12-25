@@ -11,6 +11,7 @@
  */
 import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { BrainGraph, BrainGraphNode, BrainRelation } from '../api';
+import { Presence } from './motion/Presence';
 
 const ACCENT = '216, 255, 62';
 const DANGER = '255, 93, 77';
@@ -123,12 +124,15 @@ export function TemperamentRadar({ traits }: { traits: TraitRow[] }) {
         <span><i className="viz-key-now" /> now</span>
         <span><i className="viz-key-base" /> as the card wrote them</span>
       </div>
-      {h && (
-        <p className="viz-radar-readout" aria-live="polite">
-          <b>{h.lo} ↔ {h.hi}</b> now {signed(h.now, 3)} · card {signed(h.base, 2)}
-          {Math.abs(h.now - h.base) > 0.0005 && <> · drift {signed(h.now - h.base, 3)}</>}
-        </p>
-      )}
+      {/* Always there, so reading a spoke does not move the card. */}
+      <p className="viz-radar-readout" aria-live="polite">
+        {h && (
+          <span key={h.axis} className="m-fade">
+            <b>{h.lo} ↔ {h.hi}</b> now {signed(h.now, 3)} · card {signed(h.base, 2)}
+            {Math.abs(h.now - h.base) > 0.0005 && <> · drift {signed(h.now - h.base, 3)}</>}
+          </span>
+        )}
+      </p>
     </div>
   );
 }
@@ -318,10 +322,24 @@ export function EmotionArc({ nodes, chapters, onSelect }: {
 
   return (
     <div ref={ref} className="viz-arc">
-      <svg width={width} height={height} role="img" aria-label={`Emotional arc across ${series.length} memories`}
+      <svg width={width} height={height} role="img" tabIndex={0}
+        aria-label={`Emotional arc across ${series.length} memories. Arrow keys move, Enter opens.`}
+        onFocus={() => setHover((at) => at ?? series.length - 1)}
+        onBlur={() => setHover(null)}
+        onKeyDown={(e) => {
+          const at = hover ?? series.length - 1;
+          if (e.key === 'ArrowLeft') setHover(Math.max(0, at - 1));
+          else if (e.key === 'ArrowRight') setHover(Math.min(series.length - 1, at + 1));
+          else if ((e.key === 'Enter' || e.key === ' ') && series[at]) onSelect(series[at].id);
+          else return;
+          e.preventDefault();
+        }}
         onMouseMove={(e) => setHover(nearest(e.clientX, e.currentTarget.getBoundingClientRect()))}
         onMouseLeave={() => setHover(null)}
-        onClick={() => hover !== null && onSelect(series[hover].id)}>
+        onClick={(e) => {
+          const at = series[nearest(e.clientX, e.currentTarget.getBoundingClientRect())];
+          if (at) onSelect(at.id);
+        }}>
         {[1, 0.5, 0, -0.5, -1].map((v) => (
           <g key={v}>
             <line className={v === 0 ? 'viz-axis' : 'viz-grid'} x1={pad.l} x2={pad.l + w} y1={y(v)} y2={y(v)} />
@@ -356,13 +374,13 @@ export function EmotionArc({ nodes, chapters, onSelect }: {
           </g>
         )}
       </svg>
-      {hv && hover !== null && (
-        <div className="viz-tip" style={{ left: Math.min(Math.max(8, x(hover) - 130), width - 268) }}>
+      <Presence>{hv && hover !== null && (
+        <div className="viz-tip m-fade" style={{ left: Math.min(Math.max(8, x(hover) - 130), width - 268) }}>
           <b>{hv.emotion}</b> · {signed(hv.valence)} valence · {hv.arousal.toFixed(2)} arousal
           <span>{hv.gist}</span>
           <em>{new Date(hv.encodedAt).toLocaleString()} · click to open</em>
         </div>
-      )}
+      )}</Presence>
     </div>
   );
 }

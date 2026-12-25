@@ -12,6 +12,7 @@ import {
 } from 'react';
 import { createPortal } from 'react-dom';
 import { AlertTriangle } from 'lucide-react';
+import { Presence } from './motion/Presence';
 
 export interface ConfirmOptions {
   /** The question. Short, and phrased so the primary button is unambiguous. */
@@ -24,9 +25,25 @@ export interface ConfirmOptions {
   danger?: boolean;
 }
 
-type Resolver = (ok: boolean) => void;
+export interface PromptOptions {
+  title: string;
+  body?: string;
+  /** Accessible name of the field; defaults to the title. */
+  label?: string;
+  initial?: string;
+  placeholder?: string;
+  confirmLabel?: string;
+  cancelLabel?: string;
+}
 
-const ConfirmContext = createContext<((opts: ConfirmOptions) => Promise<boolean>) | null>(null);
+type Request = ReturnType<typeof resolveCopy> & { id: number; field?: PromptOptions };
+
+interface Api {
+  confirm: (opts: ConfirmOptions) => Promise<boolean>;
+  prompt: (opts: PromptOptions) => Promise<string | null>;
+}
+
+const ConfirmContext = createContext<Api | null>(null);
 
 function resolveCopy(opts: ConfirmOptions): Required<Pick<ConfirmOptions, 'title' | 'body' | 'confirmLabel' | 'cancelLabel' | 'danger'>> {
   const danger = !!opts.danger;
@@ -45,18 +62,37 @@ function resolveCopy(opts: ConfirmOptions): Required<Pick<ConfirmOptions, 'title
 }
 
 export function ConfirmProvider({ children }: { children: React.ReactNode }) {
-  const [state, setState] = useState<ReturnType<typeof resolveCopy> | null>(null);
-  const resolver = useRef<Resolver | null>(null);
+  const [state, setState] = useState<Request | null>(null);
+  const [value, setValue] = useState('');
+  const resolver = useRef<((ok: boolean) => void) | null>(null);
+  const opener = useRef<HTMLElement | null>(null);
   const confirmBtn = useRef<HTMLButtonElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
+  const typed = useRef('');
+  const nextId = useRef(0);
+  typed.current = value;
 
-  const confirm = useCallback((opts: ConfirmOptions) => new Promise<boolean>((resolve) => {
+  const open = useCallback((copy: ReturnType<typeof resolveCopy>, field: PromptOptions | undefined, resolve: (ok: boolean) => void) => {
     // A second request while one is open answers the first as cancelled rather
     // than dropping its promise on the floor and hanging the caller forever.
     resolver.current?.(false);
     resolver.current = resolve;
-    setState(resolveCopy(opts));
-  }), []);
+    const active = document.activeElement as HTMLElement | null;
+    if (active && !dialogRef.current?.contains(active)) opener.current = active;
+    setValue(field?.initial ?? '');
+    typed.current = field?.initial ?? '';
+    setState({ ...copy, field, id: ++nextId.current });
+  }, []);
+
+  const api = useMemo<Api>(() => ({
+    confirm: (opts) => new Promise((resolve) => open(resolveCopy(opts), undefined, resolve)),
+    prompt: (opts) => new Promise((resolve) => open(
+      { ...resolveCopy({ ...opts, confirmLabel: opts.confirmLabel || 'Save' }), body: opts.body?.trim() ?? '' },
+      opts,
+      (ok) => resolve(ok ? typed.current : null),
+    )),
+  }), [open]);
 
   const close = useCallback((ok: boolean) => {
     resolver.current?.(ok);
@@ -64,16 +100,28 @@ export function ConfirmProvider({ children }: { children: React.ReactNode }) {
     setState(null);
   }, []);
 
-  // Focus the primary action so Enter confirms and Escape cancels.
+  // Focus the primary action (or the field) so Enter confirms and Escape cancels;
+  // Tab stays inside, and focus returns to where it came from.
   useEffect(() => {
     if (!state) return;
-    const t = window.setTimeout(() => confirmBtn.current?.focus(), 0);
+    const t = window.setTimeout(() => {
+      if (inputRef.current) { inputRef.current.focus(); inputRef.current.select(); }
+      else confirmBtn.current?.focus();
+    }, 0);
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
         close(false);
+        return;
       }
+      if (e.key !== 'Tab' || !dialogRef.current) return;
+      const items = Array.from(dialogRef.current.querySelectorAll<HTMLElement>('input, button:not(:disabled)'));
+      if (!items.length) return;
+      const at = items.indexOf(document.activeElement as HTMLElement);
+      const next = e.shiftKey ? (at <= 0 ? items.length - 1 : at - 1) : (at + 1) % items.length;
+      e.preventDefault();
+      items[next].focus();
     };
     document.addEventListener('keydown', onKey, true);
     return () => {
@@ -82,14 +130,19 @@ export function ConfirmProvider({ children }: { children: React.ReactNode }) {
     };
   }, [state, close]);
 
-  const value = useMemo(() => confirm, [confirm]);
+  const wasOpen = useRef(false);
+  useEffect(() => {
+    if (!state && wasOpen.current && opener.current?.isConnected) opener.current.focus({ preventScroll: true });
+    wasOpen.current = !!state;
+  }, [state]);
 
   return (
-    <ConfirmContext.Provider value={value}>
+    <ConfirmContext.Provider value={api}>
       {children}
-      {state && createPortal(
-        <div
-          className="confirm-backdrop"
+      {createPortal(
+        <Presence>{state && <div
+          key={state.id}
+          className="confirm-backdrop m-scrim"
           role="presentation"
           onMouseDown={(e) => {
             // Only a press that starts on the backdrop dismisses — not a drag off the dialog.
@@ -98,8 +151,8 @@ export function ConfirmProvider({ children }: { children: React.ReactNode }) {
         >
           <div
             ref={dialogRef}
-            className={`confirm-modal${state.danger ? ' is-danger' : ''}`}
-            role="alertdialog"
+            className={`confirm-modal m-dialog${state.danger ? ' is-danger' : ''}`}
+            role={state.field ? 'dialog' : 'alertdialog'}
             aria-modal="true"
             aria-labelledby="confirm-title"
             aria-describedby="confirm-body"
@@ -113,9 +166,20 @@ export function ConfirmProvider({ children }: { children: React.ReactNode }) {
               )}
               <div className="confirm-copy">
                 <p id="confirm-title" className="confirm-title">{state.title}</p>
-                <p id="confirm-body" className="confirm-body">{state.body}</p>
+                {state.body && <p id="confirm-body" className="confirm-body">{state.body}</p>}
               </div>
             </div>
+            {state.field && (
+              <input
+                ref={inputRef}
+                className="input"
+                aria-label={state.field.label || state.title}
+                placeholder={state.field.placeholder}
+                value={value}
+                onChange={(e) => setValue(e.target.value)}
+                onKeyDown={(e) => { if (e.key === 'Enter' && value.trim()) { e.preventDefault(); close(true); } }}
+              />
+            )}
             <div className="confirm-actions">
               <button
                 type="button"
@@ -128,13 +192,14 @@ export function ConfirmProvider({ children }: { children: React.ReactNode }) {
                 ref={confirmBtn}
                 type="button"
                 className={`btn btn-sm ${state.danger ? 'btn-danger-solid' : 'btn-primary'}`}
+                disabled={!!state.field && !value.trim()}
                 onClick={() => close(true)}
               >
                 {state.confirmLabel}
               </button>
             </div>
           </div>
-        </div>,
+        </div>}</Presence>,
         document.body,
       )}
     </ConfirmContext.Provider>
@@ -146,9 +211,16 @@ export function ConfirmProvider({ children }: { children: React.ReactNode }) {
  * backdrop click, Cancel and Escape all resolve `false`.
  */
 export function useConfirm(): (opts: ConfirmOptions) => Promise<boolean> {
+  return useDialogs().confirm;
+}
+
+/** Ask for one line of text (instead of `window.prompt`). `null` if cancelled. */
+export function usePrompt(): (opts: PromptOptions) => Promise<string | null> {
+  return useDialogs().prompt;
+}
+
+function useDialogs(): Api {
   const ctx = useContext(ConfirmContext);
-  if (!ctx) {
-    throw new Error('useConfirm must be used inside <ConfirmProvider>');
-  }
+  if (!ctx) throw new Error('useConfirm must be used inside <ConfirmProvider>');
   return ctx;
 }

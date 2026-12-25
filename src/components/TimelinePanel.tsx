@@ -3,7 +3,9 @@ import { useMemo, useState } from 'react';
 import { Bookmark, GitBranch, Trash2, RotateCcw, Pencil, Save, GitFork } from 'lucide-react';
 import type { ChatMessage, TimelineFork, TimelineGraphNode, TimelineState } from '@shared/types';
 import { branchPointPreview, pathPreview } from '@shared/engine/timeline';
-import { useConfirm } from './ConfirmDialog';
+import { useConfirm, usePrompt } from './ConfirmDialog';
+import { GlobeLoader } from './GlobeLoader';
+import { SoftReveal } from './SoftReveal';
 
 const REASON_LABEL: Record<string, string> = {
   checkpoint: 'Checkpoint',
@@ -26,7 +28,8 @@ export interface TimelinePanelProps {
   filterForkMessageId?: string | null;
   onClearForkFilter?: () => void;
   onSelectMessage: (id: string) => void;
-  onCheckpoint: (name?: string) => void | Promise<void>;
+  /** Resolves false when nothing was saved, so the typed name is kept. */
+  onCheckpoint: (name?: string) => void | Promise<boolean | void>;
   onBranchFromMessage: (messageId: string) => void | Promise<void>;
   onRestore: (forkId: string) => void | Promise<void>;
   onRename: (forkId: string, name: string) => void | Promise<void>;
@@ -52,6 +55,17 @@ export function TimelinePanel({
   onDeepSwipe,
 }: TimelinePanelProps) {
   const [checkpointName, setCheckpointName] = useState('');
+  const [saving, setSaving] = useState(false);
+
+  async function checkpoint() {
+    if (saving) return;
+    setSaving(true);
+    try {
+      if ((await onCheckpoint(checkpointName || undefined)) !== false) setCheckpointName('');
+    } finally {
+      setSaving(false);
+    }
+  }
   const forks = timeline?.forks ?? [];
   const sortedForks = useMemo(() => {
     let list = [...forks].sort((a, b) => b.createdAt - a.createdAt);
@@ -85,15 +99,17 @@ export function TimelinePanel({
         <button
           type="button"
           className="btn btn-sm btn-secondary"
-          disabled={busy}
-          onClick={() => void onCheckpoint(checkpointName || undefined)}
+          disabled={busy || saving}
+          onClick={() => void checkpoint()}
           title="Bookmark the full current path without leaving it"
         >
-          <Save size={14} /> Save checkpoint
+          {saving ? <GlobeLoader size={14} title="Saving" /> : <Save size={14} />} Save checkpoint
         </button>
       </div>
 
-      {warning && <p className="timeline-warning t-caption">{warning}</p>}
+      <SoftReveal show={!!warning}>
+        <p className="timeline-warning t-caption">{warning}</p>
+      </SoftReveal>
 
       <p className="t-caption timeline-section-label">
         Live path · {messages.length} message{messages.length === 1 ? '' : 's'}
@@ -165,14 +181,14 @@ export function TimelinePanel({
           Branches · {filterForkMessageId ? `${sortedForks.length} filtered` : forks.length}
         </p>
         {filterForkMessageId && onClearForkFilter && (
-          <button type="button" className="btn btn-sm btn-ghost" onClick={onClearForkFilter}>
+          <button type="button" className="btn btn-sm btn-ghost m-fade" onClick={onClearForkFilter}>
             Show all
           </button>
         )}
       </div>
       <div className="timeline-forks">
         {sortedForks.length === 0 && (
-          <p className="t-caption timeline-empty">
+          <p className="t-caption timeline-empty m-fade">
             {filterForkMessageId
               ? 'No branches saved at this message.'
               : 'No branches yet. On any message, use Branch to save the current future and continue from that beat.'}
@@ -210,9 +226,10 @@ function ForkRow({
   onDelete: () => void;
 }) {
   const confirm = useConfirm();
+  const ask = usePrompt();
   const point = branchPointPreview(fork, activeMessages);
   return (
-    <div className="timeline-fork-row">
+    <div className="timeline-fork-row m-rise" data-fork={fork.id}>
       <div className="timeline-fork-main">
         <span className="timeline-fork-name">
           <Bookmark size={12} /> {fork.name}
@@ -241,8 +258,8 @@ function ForkRow({
           className="btn btn-sm btn-ghost"
           disabled={busy}
           title="Rename"
-          onClick={() => {
-            const name = prompt('Rename branch', fork.name);
+          onClick={async () => {
+            const name = await ask({ title: 'Rename branch', initial: fork.name, confirmLabel: 'Rename' });
             if (name != null && name.trim()) onRename(name.trim());
           }}
         >

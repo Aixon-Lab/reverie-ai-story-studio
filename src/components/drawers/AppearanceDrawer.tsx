@@ -4,6 +4,8 @@ import { useApp } from '../../store';
 import { DrawerHeader } from './DrawerHost';
 import { ReadingSection } from './ReadingSection';
 import { Paintbrush, RotateCcw } from 'lucide-react';
+import { useMergedSave } from '../../lib/useMergedSave';
+import { useStatus } from './drawerKit';
 
 const DEFAULT_CHAT_BG = '#121212';
 
@@ -47,8 +49,15 @@ export function AppearanceDrawer({ onClose }: { onClose: () => void }) {
   const { settings, saveSettings } = useApp();
   const saved = settings?.appearance?.chatBackground ?? '';
   const [hexDraft, setHexDraft] = useState(saved || DEFAULT_CHAT_BG);
-  const [status, setStatus] = useState('');
-  const [saving, setSaving] = useState(false);
+  const [status, show] = useStatus();
+  const save = useMergedSave<{ chatBackground: string }>(async ({ chatBackground }) => {
+    try {
+      await saveSettings((s) => ({ appearance: { ...s.appearance, chatBackground } }));
+      show({ text: chatBackground ? 'Saved' : 'Reset to default' });
+    } catch {
+      /* the header shows the failure and offers Retry */
+    }
+  });
 
   useEffect(() => {
     setHexDraft(saved || DEFAULT_CHAT_BG);
@@ -57,40 +66,26 @@ export function AppearanceDrawer({ onClose }: { onClose: () => void }) {
   const effective = useMemo(() => toColorInputValue(hexDraft), [hexDraft]);
   const isDefault = !saved || normalizeHex(saved) === DEFAULT_CHAT_BG;
 
-  async function commit(next: string) {
-    if (!settings) return;
+  /** Shown at once, saved when the hand stops: dragging in the picker stays smooth. */
+  function commit(next: string) {
     const normalized = normalizeHex(next);
     if (normalized === null) {
-      setStatus('Use a hex color like #0a0a0a');
-      setTimeout(() => setStatus(''), 2200);
+      show({ text: 'Use a hex color like #0a0a0a', tone: 'error' });
       return;
     }
-    setSaving(true);
-    setStatus('');
-    try {
-      // Empty string and the default color both store as '' so theme CSS can fall back cleanly
-      const chatBackground = !normalized || normalized === DEFAULT_CHAT_BG ? '' : normalized;
-      await saveSettings({
-        appearance: {
-          ...(settings.appearance ?? {}),
-          chatBackground,
-        },
-      });
-      setHexDraft(chatBackground || DEFAULT_CHAT_BG);
-      setStatus(chatBackground ? 'Saved' : 'Reset to default');
-      setTimeout(() => setStatus(''), 1600);
-    } catch (err: any) {
-      setStatus(err?.message ?? 'Could not save');
-    } finally {
-      setSaving(false);
-    }
+    // Empty string and the default color both store as '' so theme CSS can fall back cleanly
+    const chatBackground = !normalized || normalized === DEFAULT_CHAT_BG ? '' : normalized;
+    const now = useApp.getState().settings;
+    if (now) useApp.setState({ settings: { ...now, appearance: { ...now.appearance, chatBackground } } });
+    setHexDraft(chatBackground || DEFAULT_CHAT_BG);
+    save({ chatBackground });
   }
 
   if (!settings) return null;
 
   return (
     <>
-      <DrawerHeader title="Appearance" onClose={onClose} />
+      <DrawerHeader title="Appearance" onClose={onClose} status={status} />
       <div className="drawer-body">
         <ReadingSection background={effective} />
 
@@ -108,11 +103,7 @@ export function AppearanceDrawer({ onClose }: { onClose: () => void }) {
                 className="appearance-color-swatch"
                 type="color"
                 value={effective}
-                disabled={saving}
-                onChange={(e) => {
-                  setHexDraft(e.target.value);
-                  void commit(e.target.value);
-                }}
+                onChange={(e) => commit(e.target.value)}
                 title="Pick a color"
                 aria-label="Chat background color"
               />
@@ -120,7 +111,6 @@ export function AppearanceDrawer({ onClose }: { onClose: () => void }) {
                 className="input appearance-hex-input"
                 value={hexDraft}
                 spellCheck={false}
-                disabled={saving}
                 placeholder={DEFAULT_CHAT_BG}
                 aria-label="Chat background hex"
                 onChange={(e) => setHexDraft(e.target.value)}
@@ -130,7 +120,7 @@ export function AppearanceDrawer({ onClose }: { onClose: () => void }) {
                     setHexDraft(saved || DEFAULT_CHAT_BG);
                     return;
                   }
-                  if (n !== normalizeHex(saved || DEFAULT_CHAT_BG)) void commit(n);
+                  if (n !== normalizeHex(saved || DEFAULT_CHAT_BG)) commit(n);
                   else setHexDraft(n || DEFAULT_CHAT_BG);
                 }}
                 onKeyDown={(e) => {
@@ -143,9 +133,9 @@ export function AppearanceDrawer({ onClose }: { onClose: () => void }) {
               <button
                 type="button"
                 className="btn btn-secondary btn-sm"
-                disabled={saving || isDefault}
+                disabled={isDefault}
                 title="Reset to the default grey"
-                onClick={() => void commit('')}
+                onClick={() => commit('')}
               >
                 <RotateCcw size={14} />
                 Reset
@@ -167,19 +157,11 @@ export function AppearanceDrawer({ onClose }: { onClose: () => void }) {
                   title={`${p.label} · ${p.color}`}
                   aria-label={`${p.label} ${p.color}`}
                   aria-pressed={active}
-                  disabled={saving}
-                  onClick={() => {
-                    setHexDraft(p.color);
-                    void commit(p.color);
-                  }}
+                  onClick={() => commit(p.color)}
                 />
               );
             })}
           </div>
-
-          {status && (
-            <p className="t-caption" style={{ marginTop: 12, color: 'var(--accent)' }}>{status}</p>
-          )}
         </section>
       </div>
     </>

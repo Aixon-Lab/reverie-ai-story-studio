@@ -49,7 +49,7 @@
 .novel-empty p{max-width:340px;line-height:1.6;font-size:13px}
 .novel-error{border:1px solid rgba(255,93,77,.4);background:rgba(255,93,77,.08);color:#ffd1cc;padding:12px 16px;border-radius:var(--r-input);margin:16px 0;display:flex;justify-content:space-between;gap:15px;align-items:center;font-size:13px}
 .novel-error button{border:0;background:none;color:inherit;cursor:pointer;text-decoration:underline}
-.novel-modal-backdrop{position:fixed;inset:0;z-index:120;background:rgba(0,0,0,.82);backdrop-filter:blur(14px);display:grid;place-items:center;padding:18px;animation:novel-fade .18s ease-out}
+.novel-modal-backdrop{position:fixed;inset:0;z-index:120;background:rgba(0,0,0,.82);backdrop-filter:blur(14px);display:grid;place-items:center;padding:18px}
 .novel-create-modal{background:var(--surface-0);border:1px solid var(--hairline-strong);border-radius:var(--r-card);width:min(980px,100%);height:min(830px,calc(100dvh - 36px));min-height:0;display:grid;grid-template-rows:auto minmax(0,1fr) auto;overflow:hidden;box-shadow:var(--shadow-float)}
 .novel-modal-header{padding:27px clamp(22px,4vw,42px) 25px;border-bottom:1px solid var(--hairline);background:var(--surface-0);z-index:2}
 .novel-modal-top{display:flex;justify-content:space-between;align-items:center;gap:14px}
@@ -103,6 +103,8 @@
 .novel-modal-assurance small{display:block;color:var(--ink-faint);font-size:11px;margin-top:4px}
 .novel-modal-actions .novel-primary{min-width:185px}
 .novel-create-modal :is(button,input,textarea,select,summary):focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+/* The focus box reaches 5px above its field: the label keeps clear of it. */
+.novel-create-modal .novel-form-grid label{gap:8px}
 .novel-muted{color:var(--ink-faint);font-size:12px;line-height:1.6}
 .novel-form-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px 20px}
 .novel-form-grid label{color:var(--ink-muted);font-size:12px;font-weight:500;letter-spacing:0;display:flex;flex-direction:column;gap:0;margin-bottom:0}
@@ -123,7 +125,8 @@
 .novel-head-stats{display:flex;flex-direction:column;text-align:right}.novel-head-stats strong{font-size:16px;font-weight:500}.novel-head-stats small{color:var(--ink-faint);font-size:11px;letter-spacing:.12em}
 .novel-tabs{display:flex;gap:24px;border-bottom:1px solid var(--hairline);overflow-x:auto;scrollbar-width:none;position:sticky;top:0;z-index:20;background:var(--canvas)}
 .novel-tabs button{border:0;border-bottom:2px solid transparent;background:none;color:var(--ink-faint);padding:17px 2px 14px;white-space:nowrap;display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13px;font-weight:500;transition:color var(--ease-micro),border-color var(--ease-micro)}
-.novel-tabs button span{font-size:11px;color:inherit;opacity:.66}.novel-tabs button:hover{color:var(--ink)}.novel-tabs button.is-active{color:var(--accent);border-bottom-color:var(--accent)}
+.novel-tabs button span{font-size:11px;color:inherit;opacity:.66}.novel-tabs button:hover{color:var(--ink)}.novel-tabs button.is-active{color:var(--accent)}
+.novel-tabs.m-underline{position:sticky}
 .novel-work-status{display:flex;align-items:center;gap:10px;font-size:12px;color:var(--accent);padding:12px 4px;border-bottom:1px solid var(--hairline)}
 .novel-work-status button{margin-left:auto;border:0;background:none;color:var(--ink-muted);cursor:pointer;display:flex;align-items:center;gap:7px}.novel-work-status button:hover{color:var(--ink)}
 .novel-work-pulse{width:8px;height:8px;border:1px solid var(--accent);border-radius:50%;box-shadow:0 0 0 0 rgba(216,255,62,.4);animation:novel-pulse 1.8s infinite}
@@ -257,3 +260,21 @@
 .novel-writing-layout>.novel-spine:has(+ .novel-editor-zone>.novel-empty){align-self:stretch;max-height:none;margin-bottom:80px}
 .novel-editor-zone:has(>.novel-empty){display:grid}
 .novel-outline-list:has(>.novel-empty){align-self:stretch;display:grid}
+/* motion: tab panels arrive softly; progress and status glide */
+.novel-workspace>section{animation:motion-in-fade var(--dur-slow) var(--ease-out) backwards}
+.novel-progress-track i,.novel-book-progress i{transition:width var(--spring-base-t) var(--spring-base)}
+.novel-work-status button:disabled{cursor:default;color:var(--ink-faint)}
+.novel-error button{cursor:pointer}
+.novel-proof-clear{padding:14px 0}
+.novel-model-details summary::after{content:'';flex:none;width:7px;height:7px;margin:4px 2px 0;border:solid var(--ink-faint);border-width:0 1.5px 1.5px 0;rotate:45deg;transition:rotate var(--spring-quick-t) var(--spring-quick)}
+.novel-model-details[open] summary::after{rotate:225deg}
+.novel-model-details summary span{margin-left:auto}
+
+.novel-doc-loading{min-height:520px}
+.novel-doc-editor{transition:box-shadow var(--ease-micro)}
+.novel-doc-editor:focus-within{box-shadow:0 0 0 2px var(--accent)}
+/* focus boxes that would be cut off at a scrolling edge draw inward */
+.novel-page :is(.novel-tabs,.novel-spine) button:focus-visible{outline-offset:-3px}
+.novel-cover-preview{transition:opacity var(--dur-base) var(--ease-out)}
+.novel-cover-preview[aria-busy="true"]{opacity:.45}
+.novel-doc-save{min-width:142px}

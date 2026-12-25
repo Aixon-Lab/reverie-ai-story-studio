@@ -4,6 +4,8 @@ import { createPortal } from 'react-dom';
 import { useIsMobile } from '../lib/useMediaQuery';
 import type { DirectorState } from '@shared/types';
 import { GlobeLoader } from './GlobeLoader';
+import { Presence } from './motion/Presence';
+import { SoftReveal } from './SoftReveal';
 
 const PREFER: { id: NonNullable<DirectorState['prefer']>; label: string }[] = [
   { id: 'pursue', label: 'Pursue' },
@@ -39,16 +41,19 @@ export function DirectionPopover({
   const [intensity, setIntensity] = useState<1 | 2 | 3 | 4 | 5>(initial?.intensity ?? 3);
   const [prefer, setPrefer] = useState<DirectorState['prefer']>(initialPrefer);
   const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
   const isMobile = useIsMobile();
   const panelRef = useRef<HTMLDivElement>(null);
 
-  useEffect(() => {
-    if (open) {
-      setText(initial?.text ?? '');
-      setIntensity(initial?.intensity ?? 3);
-      setPrefer(initialPrefer);
-    }
-  }, [open, initial?.text, initial?.intensity, initialPrefer]);
+  // Reset only when the saved direction changes: closing by a stray click keeps
+  // what was typed, and Cancel is the way to throw it away.
+  function reset() {
+    setText(initial?.text ?? '');
+    setIntensity(initial?.intensity ?? 3);
+    setPrefer(initialPrefer);
+    setError('');
+  }
+  useEffect(reset, [initial?.text, initial?.intensity, initialPrefer]);
 
   useEffect(() => {
     if (!open) return;
@@ -89,10 +94,8 @@ export function DirectionPopover({
     return () => watch.disconnect();
   }, [open]);
 
-  if (!open) return null;
-
   const panel = (
-    <div className={`direction-pop glass-float${isMobile ? ' is-sheet' : ''}`} ref={panelRef} role="dialog" aria-label="Story direction">
+    <div className={`direction-pop glass-float ${isMobile ? 'is-sheet m-sheet-bottom' : 'm-pop m-pop-tr'}`} ref={panelRef} role="dialog" aria-label="Story direction">
       <p className="field-label" style={{ marginBottom: 8 }}>Where should the story go?</p>
       <textarea
         className="textarea"
@@ -131,26 +134,36 @@ export function DirectionPopover({
           </button>
         ))}
       </div>
+      <SoftReveal show={!!error}>
+        <p className="t-caption chat-save-state is-danger" role="alert" style={{ marginTop: 10 }}>{error}</p>
+      </SoftReveal>
       <div style={{ display: 'flex', gap: 8, marginTop: 14, justifyContent: 'flex-end' }}>
-        <button type="button" className="btn btn-ghost btn-sm" onClick={onClose}>Cancel</button>
+        <button type="button" className="btn btn-ghost btn-sm" onClick={() => { reset(); onClose(); }}>Cancel</button>
         <button
           type="button"
           className="btn btn-primary btn-sm"
           disabled={!text.trim() || busy}
           onClick={async () => {
             setBusy(true);
+            setError('');
             try {
               await onApply({ text: text.trim(), intensity, prefer });
               onClose();
+            } catch (err: any) {
+              setError(`Not applied: ${err?.message ?? 'no connection'}. Try again.`);
             } finally {
               setBusy(false);
             }
           }}
         >
-          {busy ? <><GlobeLoader size={13} /> Applying…</> : 'Apply Direction'}
+          <span className="m-stack">
+            <span data-off={busy ? true : undefined}>Apply Direction</span>
+            <span data-off={busy ? undefined : true}><GlobeLoader size={13} /> Applying…</span>
+          </span>
         </button>
       </div>
     </div>
   );
-  return isMobile ? createPortal(panel, document.body) : panel;
+  const shown = <Presence>{open && panel}</Presence>;
+  return isMobile ? createPortal(shown, document.body) : shown;
 }

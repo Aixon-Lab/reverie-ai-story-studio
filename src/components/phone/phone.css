@@ -170,9 +170,8 @@
   display: flex; align-items: center; gap: 10px; width: 100%; padding: 10px 12px; border: 0; border-radius: 18px; text-align: left; cursor: pointer;
   background: rgba(40, 40, 46, 0.72); backdrop-filter: blur(18px);
 }
-.ph-banner { position: absolute; top: 52px; left: 8px; right: 8px; width: auto; z-index: 20; animation: ph-drop 260ms cubic-bezier(0.2, 0.8, 0.2, 1); background: rgba(44, 44, 50, 0.92); box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5); }
+.ph-banner { position: absolute; top: 52px; left: 8px; right: 8px; width: auto; z-index: 20; background: rgba(44, 44, 50, 0.92); box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5); }
 .ph-banner em { font-style: normal; font-size: 12px; color: var(--ph-ink-3); align-self: flex-start; }
-@keyframes ph-drop { from { transform: translateY(-120%); opacity: 0; } to { transform: none; opacity: 1; } }
 .ph-banner-app { flex: none; width: 30px; height: 30px; border-radius: 8px; display: grid; place-items: center; font-weight: 700; }
 .ph-banner-app.is-messages { background: var(--ph-green); }
 .ph-banner-app.is-gram { background: linear-gradient(45deg, #feda75, #d62976, #4f5bd5); }
@@ -222,7 +221,7 @@
 .ph-typing i:nth-child(2) { animation-delay: 0.15s; }
 .ph-typing i:nth-child(3) { animation-delay: 0.3s; }
 @keyframes ph-bob { 0%, 60%, 100% { transform: none; opacity: 0.5; } 30% { transform: translateY(-4px); opacity: 1; } }
-@media (prefers-reduced-motion: reduce) { .ph-typing i, .ph-banner { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .ph-typing i { animation: none; } }
 .ph-composer { flex: none; display: flex; align-items: center; gap: 8px; padding: 8px 10px 4px; }
 .ph-send { flex: none; width: 32px; height: 32px; border-radius: 50%; border: 0; background: var(--ph-blue-fill); color: #fff; display: grid; place-items: center; cursor: pointer; }
 .ph-send:disabled { opacity: 0.35; cursor: default; }
@@ -271,10 +270,10 @@
 .ph-sheet {
   position: absolute; left: 0; right: 0; bottom: 0; z-index: 25; max-height: 82%;
   display: flex; flex-direction: column; border-radius: 20px 20px 0 0; background: var(--ph-panel);
-  box-shadow: 0 -12px 40px rgba(0, 0, 0, 0.55); padding-bottom: 22px;
-  animation: ph-rise 240ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  box-shadow: 0 -12px 40px rgba(0, 0, 0, 0.55); padding-bottom: 22px; overflow-y: auto; scrollbar-width: none;
 }
-@keyframes ph-rise { from { transform: translateY(100%); } to { transform: none; } }
+.ph-sheet > * { flex-shrink: 0; }
+.ph-sheet > .ph-scroll { flex-shrink: 1; }
 .ph-sheet-head { display: flex; align-items: center; justify-content: space-between; padding: 12px 14px 6px 18px; }
 .ph-sheet-head b { font-size: 16px; font-weight: 600; }
 .ph-sheet-menu { display: flex; flex-direction: column; gap: 2px; padding: 4px 10px; }
@@ -344,8 +343,9 @@
 .ph-profile-buttons button { flex: 1; padding: 8px 10px; border: 0; border-radius: 9px; background: var(--ph-panel-2); font-weight: 600; font-size: 13.5px; cursor: pointer; }
 .ph-profile-buttons button.is-primary { background: var(--ph-blue-fill); }
 .ph-grid-tabs { display: grid; grid-template-columns: repeat(3, 1fr); border-top: 0.5px solid var(--ph-line); }
-.ph-grid-tabs button { height: 44px; padding: 0; border: 0; border-bottom: 1.5px solid transparent; background: none; color: var(--ph-ink-3); display: grid; place-items: center; cursor: pointer; }
-.ph-grid-tabs button.is-on { color: var(--ph-ink); border-bottom-color: var(--ph-ink); }
+.ph-grid-tabs { --ind-color: var(--ph-ink); }
+.ph-grid-tabs button { height: 44px; padding: 0; border: 0; background: none; color: var(--ph-ink-3); display: grid; place-items: center; cursor: pointer; }
+.ph-grid-tabs button.is-on { color: var(--ph-ink); }
 .ph-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 2px; }
 .ph-grid button { aspect-ratio: 4 / 5; padding: 0; border: 0; overflow: hidden; background: var(--ph-panel); cursor: pointer; }
 .ph-grid img { width: 100%; height: 100%; object-fit: cover; display: block; }
@@ -380,3 +380,52 @@
   .ph-status { padding-right: 92px; }
   .ph-status-icons { display: none; }
 }
+
+/* ---------- motion and states ---------- */
+.ph-frame:focus, .ph-frame:focus-visible { outline: none; }
+/* Taking it out and putting it away: a small lift from the corner it lives in. */
+.ph-frame.m-pop { --m-from-scale: 0.92; --m-to-scale: 0.94; --m-from-y: 16px; --m-to-y: 16px; }
+.ph-frame { transform-origin: bottom right; transition: opacity var(--dur-base) var(--ease-out), scale var(--spring-base-t) var(--spring-base), translate var(--spring-base-t) var(--spring-base), visibility 0s; }
+/* Visible again at once (focus needs it); hidden only after the fade. */
+.ph-frame.is-away { visibility: hidden; opacity: 0; scale: 0.9; translate: 0 24px; transition: opacity var(--dur-base) var(--ease-out), scale var(--spring-base-t) var(--spring-base), translate var(--spring-base-t) var(--spring-base), visibility 0s var(--dur-base); }
+
+/* One screen arriving over the last. */
+.ph-route { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.ph-route.is-push { animation: ph-in-right var(--spring-base-t) var(--spring-base) backwards; }
+.ph-route.is-pop { animation: ph-in-left var(--spring-base-t) var(--spring-base) backwards; }
+.ph-route.is-fade { animation: motion-in-fade var(--dur-base) var(--ease-out) backwards; }
+@keyframes ph-in-right { from { opacity: 0; translate: 28px 0; } }
+@keyframes ph-in-left { from { opacity: 0; translate: -28px 0; } }
+
+.ph-banner.m-rise { --m-from-y: -120%; --m-to-y: -120%; }
+[data-leaving] .ph-banner.m-rise { animation: motion-out-fade var(--dur-base) var(--ease-out) forwards, motion-out-move var(--dur-base) var(--ease-out) forwards; }
+.ph-scrim { position: absolute; inset: 0; z-index: 24; background: rgba(0, 0, 0, 0.4); }
+.ph-stale { margin: 0; display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 4px; padding: 4px 12px; font-size: 12px; color: var(--ph-ink-3); text-align: center; }
+.ph-ask { display: inline-flex; align-items: center; gap: 4px; flex: none; }
+.ph-chip:disabled, .ph-profile-buttons button:disabled, .ph-row:disabled { opacity: 0.55; cursor: default; }
+.ph-img { transition: opacity var(--dur-slow) var(--ease-out); }
+.ph-img.is-loading { opacity: 0; }
+.ph-photo-view img.ph-img.is-loading { aspect-ratio: 4 / 5; }
+.ph-media-error { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; color: var(--ph-ink-3); font-size: 13px; }
+
+/* Like, save and send answer the finger. */
+.ph-post-actions button, .ph-send, .ph-app-icon, .ph-primary, .ph-chip { transition: scale var(--spring-press-t) var(--spring-press), color var(--ease-micro), opacity var(--ease-micro); }
+.ph-post-actions button:active:not(:disabled), .ph-send:active:not(:disabled) { scale: 0.86; transition-duration: var(--dur-instant); }
+.ph-app-icon:active, .ph-primary:active:not(:disabled), .ph-chip:active:not(:disabled) { scale: 0.95; transition-duration: var(--dur-instant); }
+.ph-post-actions svg { transition: fill var(--ease-micro), color var(--ease-micro); }
+
+/* The ring stays inside the scrollers that would cut it off. */
+.ph-row:focus-visible, .ph-grid button:focus-visible, .ph-gallery-grid button:focus-visible { outline-offset: -2px; }
+.ph-search:focus-within { box-shadow: 0 0 0 1.5px rgba(10, 132, 255, 0.6); }
+
+@media (prefers-reduced-motion: reduce) {
+  .ph-frame.m-pop, .ph-banner.m-rise { --m-from-scale: 1; --m-to-scale: 1; --m-from-y: 0; --m-to-y: 0; }
+  .ph-frame { transition: opacity var(--dur-base) var(--ease-out), visibility 0s; }
+  .ph-frame.is-away { scale: 1; translate: none; transition: opacity var(--dur-base) var(--ease-out), visibility 0s var(--dur-base); }
+  .ph-route.is-push, .ph-route.is-pop { animation-name: motion-in-fade; }
+  .ph-post-actions button:active, .ph-send:active, .ph-app-icon:active, .ph-primary:active, .ph-chip:active { scale: 1; }
+}
+
+.ph-sheet > .ph-gallery-grid { flex-shrink: 1; min-height: 0; }
+
+.ph-bubble.is-photo img.is-loading { aspect-ratio: 4 / 5; }

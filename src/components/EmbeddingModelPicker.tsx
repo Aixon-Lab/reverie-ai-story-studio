@@ -12,8 +12,8 @@ export const embeddingPrice = (model: EmbeddingModel) => {
   return `${range} / 1M`;
 };
 
-export function EmbeddingModelPicker({ models, value, loading, disabled, onChange, onRefresh }: {
-  models: EmbeddingModel[]; value: string; loading: boolean; disabled: boolean;
+export function EmbeddingModelPicker({ models, value, loading, disabled, failed, onChange, onRefresh }: {
+  models: EmbeddingModel[]; value: string; loading: boolean; disabled: boolean; failed?: string;
   onChange: (id: string) => void; onRefresh: () => void;
 }) {
   const [query, setQuery] = useState('');
@@ -48,7 +48,11 @@ export function EmbeddingModelPicker({ models, value, loading, disabled, onChang
       if (options[next]) { e.preventDefault(); options[next].focus(); }
     }}>
       {loading && <p className="t-caption" style={{ padding: 12 }}><GlobeLoader size={14} label="Checking models…" /></p>}
-      {!loading && !filtered.length && <p className="t-caption" style={{ padding: 12 }}>No matching models. Try another search or refresh the catalog.</p>}
+      {!loading && failed && <p className="t-caption drawer-error" role="alert" style={{ padding: 12 }}>
+        Could not load the catalog. {failed}
+        <button type="button" className="btn btn-ghost btn-sm" onClick={onRefresh}>Retry</button>
+      </p>}
+      {!loading && !failed && !filtered.length && <p className="t-caption" style={{ padding: 12 }}>No matching models. Try another search or refresh the catalog.</p>}
       {!loading && filtered.map(model => <div key={model.id} className={`model-picker-row${value === model.id ? ' active' : ''}`}>
         <button type="button" role="option" aria-selected={value === model.id} className="model-picker-hit"
           disabled={disabled || !model.providers.length} onClick={() => onChange(model.id)}>

@@ -1,0 +1,38 @@
+/* Motion additions: drawers. Tokens and rules live in ./motion.css */
+
+.drawer-panel { outline: none; transition: width var(--spring-base-t) var(--spring-base); }
+.drawer-page { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+
+.drawer-status {
+  flex: 1; min-width: 0; display: flex; align-items: center; justify-content: flex-end; gap: 6px;
+  font-size: 12px; color: var(--accent);
+}
+.drawer-status.is-error { color: var(--danger); }
+.drawer-status.is-muted { color: var(--ink-faint); }
+.drawer-status-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.drawer-alert { display: flex; align-items: flex-start; gap: 8px; padding: 8px 18px; border-bottom: 1px solid var(--hairline); }
+.drawer-alert .drawer-status { justify-content: flex-start; flex-wrap: wrap; }
+.drawer-alert .drawer-status-text { white-space: normal; overflow-wrap: anywhere; }
+.drawer-header h2 { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* The tabs' own underline is replaced by the travelling one. */
+.drawer-body .rail-tabs.m-underline { --ind-color: var(--ink); }
+.drawer-body .rail-tabs.m-underline .rail-tab { border-bottom-color: transparent; }
+
+/* Held space for things that arrive late. */
+.drawer-reserve { min-height: 1.5em; }
+.drawer-loading { display: flex; align-items: center; gap: 8px; padding: 12px 0; }
+.drawer-error { color: var(--danger); margin: 8px 0; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+.embedding-model-picker .model-picker-list { height: 220px; }
+.embedding-status-slot { min-height: 66px; }
+.embedding-status-slot > .embedding-status { margin-top: 12px; }
+
+.term-caret { transition: transform var(--spring-quick-t) var(--spring-quick); }
+.appearance-preview :is(p, span, em) { transition: font-size var(--spring-base-t) var(--spring-base), color var(--ease-micro); }
+
+input.range:focus-visible::-moz-range-thumb { box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 45%, transparent); }
+
+@media (prefers-reduced-motion: reduce) {
+  .drawer-panel, .term-caret, .appearance-preview :is(p, span, em) { transition: none; }
+}

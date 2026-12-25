@@ -4,7 +4,10 @@ import { Camera, ChevronLeft, PenSquare, Send, Check } from 'lucide-react';
 import type { PhoneThread } from '@shared/phone';
 import { api, type PhonePhoto } from '../../api';
 import { photoLine } from '@shared/phone';
-import { clockTime, shortAgo, usePhone } from './context';
+import { clockTime, shortAgo, useDraft, usePhone } from './context';
+import { SoftReveal } from '../SoftReveal';
+import { Presence } from '../motion/Presence';
+import { smoothHeight } from '../motion/smoothHeight';
 import { PhoneImage } from './PhoneImage';
 import { PhoneFace } from './PhoneFace';
 import { PhoneCamera } from './PhoneCamera';
@@ -57,7 +60,7 @@ export function MessagesList() {
 export function ComposeMessage({ to: initialTo = [] }: { to?: string[] }) {
   const { phone, face, open, run, busy } = usePhone();
   const [to, setTo] = useState<string[]>(initialTo);
-  const [text, setText] = useState('');
+  const [text, setText] = useDraft(`${phone.chatId}:compose:${[...initialTo].sort().join('|')}`, '');
   const sending = useRef(false);
   async function send() {
     if (!to.length || !text.trim() || busy || sending.current) return;
@@ -71,6 +74,7 @@ export function ComposeMessage({ to: initialTo = [] }: { to?: string[] }) {
     });
     sending.current = false;
     if (ok) {
+      setText('');
       open(threadId ? { app: 'thread', threadId } : { app: 'messages' });
     }
   }
@@ -89,7 +93,7 @@ export function ComposeMessage({ to: initialTo = [] }: { to?: string[] }) {
             <button key={c.id} className={`ph-row ph-pick${on ? ' is-on' : ''}`} onClick={() => setTo(on ? to.filter((x) => x !== c.id) : [...to, c.id])}>
               <PhoneFace face={face(c.id)} size={36} />
               <span className="ph-row-main"><b>{c.name}</b>{c.note && <span className="ph-row-sub">{c.note}</span>}</span>
-              <span className="ph-check">{on && <Check size={14} />}</span>
+              <span className="ph-check">{on && <Check size={14} className="m-pop" />}</span>
             </button>
           );
         })}
@@ -116,24 +120,34 @@ function Composer({ value, onChange, onSend, onPhoto, placeholder, disabled }: {
  * time; "Read" and "typing…" come from the server's view of now.
  */
 export function ThreadView({ threadId, personaId }: { threadId?: string; personaId?: string }) {
-  const { phone, face, open, back, run, busy } = usePhone();
+  const { phone, face, open, back, run, busy, minimized } = usePhone();
   const thread = threadId ? phone.threads.find((t) => t.id === threadId)
     : phone.threads.find((t) => t.app === 'gram' && t.members.length === 1 && t.members[0] === personaId);
   const isGram = thread ? thread.app === 'gram' : !!personaId;
   const members = thread?.members ?? (personaId ? [personaId] : []);
-  const [text, setText] = useState('');
+  const draftKey = `${phone.chatId}:${isGram ? `dm:${members[0]}` : threadId}`;
+  const [text, setText] = useDraft(draftKey, '');
   const [camera, setCamera] = useState(false);
   const [opened, setOpened] = useState<string | null>(null);
   const [pending, setPending] = useState<string | null>(null);
-  const [failedPhoto, setFailedPhoto] = useState<{ photo: PhonePhoto; preview?: string } | null>(null);
+  const [failedPhoto, setFailedPhoto] = useDraft<{ photo: PhonePhoto; preview?: string } | null>(`${draftKey}:photo`, null);
   const sending = useRef(false);
   const scroller = useRef<HTMLDivElement>(null);
   const count = thread?.messages.length ?? 0;
 
   useEffect(() => { scroller.current?.scrollTo({ top: scroller.current.scrollHeight }); }, [count, pending, phone.typing[thread?.id ?? '']]);
   useEffect(() => {
-    if (thread && thread.messages.length > thread.readUpTo) void run('', () => api.phone.read(phone.chatId, { threadId: thread.id }));
-  }, [phone.chatId, thread?.id, count, run]);
+    if (!minimized && thread && thread.messages.length > thread.readUpTo) void run('', () => api.phone.read(phone.chatId, { threadId: thread.id }));
+  }, [phone.chatId, thread?.id, count, run, minimized]);
+  // A bar opening below the messages must not hide the last one.
+  const atEnd = useRef(true);
+  useEffect(() => {
+    const el = scroller.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const sizes = new ResizeObserver(() => { if (atEnd.current) el.scrollTop = el.scrollHeight; });
+    sizes.observe(el);
+    return () => sizes.disconnect();
+  }, []);
 
   async function send(photo?: PhonePhoto, preview?: string) {
     if (busy || sending.current) return;
@@ -177,7 +191,7 @@ export function ThreadView({ threadId, personaId }: { threadId?: string; persona
         </button>
         <span />
       </header>
-      <div className="ph-scroll ph-bubbles" ref={scroller}>
+      <div className="ph-scroll ph-bubbles" ref={scroller} onLoadCapture={(e) => { if (atEnd.current) e.currentTarget.scrollTop = e.currentTarget.scrollHeight; }} onScroll={(e) => { const el = e.currentTarget; atEnd.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40; }}>
         {groups.map((g, gi) => (
           <div key={gi} className={`ph-bubble-group${g.from === 'me' ? ' is-me' : ''}`}>
             {g.gap && <p className="ph-stamp">{new Date(g.at).toLocaleDateString([], { weekday: 'short' })} {clockTime(g.at)}</p>}
@@ -188,7 +202,7 @@ export function ThreadView({ threadId, personaId }: { threadId?: string; persona
                 <div className={`ph-bubble${m.imageId || m.imageText ? ' is-photo' : ''}`} title={clockTime(m.at)}>
                   {m.imageId && <PhoneImage imageId={m.imageId} text={m.imageText ?? ''} />}
                   {!m.imageId && m.imageText && (
-                    <button type="button" className="ph-words-open" aria-expanded={opened === m.id} aria-label={`${opened === m.id ? 'Close' : 'Open'} photo: ${m.imageText}`}
+                    <button type="button" ref={smoothHeight} className="ph-words-open" aria-expanded={opened === m.id} aria-label={`${opened === m.id ? 'Close' : 'Open'} photo: ${m.imageText}`}
                       onClick={() => setOpened(opened === m.id ? null : m.id)}>
                       <PhoneImage text={m.imageText} size={opened === m.id ? 'full' : 'card'} />
                     </button>
@@ -200,22 +214,24 @@ export function ThreadView({ threadId, personaId }: { threadId?: string; persona
           </div>
         ))}
         {pending && (
-          <div className="ph-bubble-group is-me"><div className="ph-bubble-row"><div className="ph-bubble is-pending">{pending}</div></div></div>
+          <div className="ph-bubble-group is-me m-rise">
+            <div className="ph-bubble-row"><div className="ph-bubble is-pending">{pending}</div></div>
+            <p className="ph-receipt" role="status">{busy || 'Sending'}…</p>
+          </div>
         )}
         {lastMine && !pending && !typing && thread && msgs[msgs.length - 1]?.from === 'me' && (
-          <p className="ph-receipt">{(thread.leftOnRead ?? []).length ? `Read${members.length > 1 ? ` by ${(thread.leftOnRead ?? []).map((m) => face(m).name.split(' ')[0]).join(', ')}` : ''}` : 'Delivered'}</p>
+          <p className="ph-receipt m-fade">{(thread.leftOnRead ?? []).length ? `Read${members.length > 1 ? ` by ${(thread.leftOnRead ?? []).map((m) => face(m).name.split(' ')[0]).join(', ')}` : ''}` : 'Delivered'}</p>
         )}
         {typing && (
-          <div className="ph-bubble-group"><div className="ph-bubble-row">
+          <div className="ph-bubble-group m-fade"><div className="ph-bubble-row">
             {isGram && <PhoneFace face={face(typing[0])} size={24} />}
             <div className="ph-bubble ph-typing" role="status" aria-label={`${face(typing[0]).name} is typing`}><i /><i /><i /></div>
           </div></div>
         )}
       </div>
-      {busy && <p className="ph-busy">{busy}…</p>}
-      {failedPhoto && <div className="ph-photo-retry"><span>Photo not sent.</span><button className="ph-text-btn" disabled={!!busy} onClick={() => void send()}>Retry</button><button className="ph-text-btn" disabled={!!busy} onClick={() => setFailedPhoto(null)}>Remove</button></div>}
+      <SoftReveal show={!!failedPhoto}><div className="ph-photo-retry"><span>Photo not sent.</span><button className="ph-text-btn" disabled={!!busy} onClick={() => void send()}>Retry</button><button className="ph-text-btn" disabled={!!busy} onClick={() => setFailedPhoto(null)}>Remove</button></div></SoftReveal>
       <Composer value={text} onChange={setText} onSend={() => void send()} onPhoto={() => setCamera(true)} placeholder={isGram ? 'Message…' : 'Text message'} disabled={!!busy || !!pending} />
-      {camera && <PhoneCamera onClose={() => setCamera(false)} onPick={(photo, preview) => { setCamera(false); void send(photo, preview); }} />}
+      <Presence>{camera && <PhoneCamera onClose={() => setCamera(false)} onPick={(photo, preview) => { setCamera(false); void send(photo, preview); }} />}</Presence>
     </div>
   );
 }

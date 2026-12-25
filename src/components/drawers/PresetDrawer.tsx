@@ -1,18 +1,21 @@
 /** Preset drawer — switch, import, view, delete, and edit samplers. */
 import { useRef, useState } from 'react';
+import { AnimatePresence, motion } from 'framer-motion';
 import { Eye, Trash2, Upload } from 'lucide-react';
 import { api } from '../../api';
 import { useApp } from '../../store';
 import { SamplerControls } from '../SamplerControls';
 import { DrawerHeader } from './DrawerHost';
 import { useConfirm } from '../ConfirmDialog';
+import { spring } from '../../lib/motion';
+import { useStatus } from './drawerKit';
 
 export function PresetDrawer({ onClose }: { onClose: () => void }) {
   const confirm = useConfirm();
   const { presets, settings, setActivePresetId, setDrawer, loadAll, setPresets } = useApp();
   const fileRef = useRef<HTMLInputElement>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
-  const [note, setNote] = useState('');
+  const [note, show] = useStatus();
   if (!settings) return null;
 
   async function viewPreset(id: string) {
@@ -22,7 +25,7 @@ export function PresetDrawer({ onClose }: { onClose: () => void }) {
 
   async function deletePreset(id: string, name: string) {
     if (presets.length <= 1) {
-      setNote('Keep at least one preset.');
+      show({ text: 'Keep at least one preset.', tone: 'error' });
       return;
     }
     if (!await confirm({
@@ -33,7 +36,7 @@ export function PresetDrawer({ onClose }: { onClose: () => void }) {
     })) return;
     const activeId = useApp.getState().settings?.activePresetId;
     setBusyId(id);
-    setNote('');
+    show(null);
     try {
       await api.deletePreset(id);
       const next = presets.filter((p) => p.id !== id);
@@ -42,32 +45,30 @@ export function PresetDrawer({ onClose }: { onClose: () => void }) {
         const fallback = next[0]?.id;
         if (fallback) await setActivePresetId(fallback);
       }
-      setNote(`Deleted “${name}”`);
-      setTimeout(() => setNote(''), 2000);
+      show({ text: `Deleted “${name}”` });
     } catch (e: any) {
-      setNote(e.message ?? 'Delete failed');
+      show({ text: e.message ?? 'Delete failed', tone: 'error' });
     } finally {
       setBusyId(null);
     }
   }
 
   async function importFile(file: File) {
-    setNote('');
+    show(null);
     try {
       const json = JSON.parse(await file.text());
       const imported = await api.importPreset(file.name, json);
       await loadAll();
       await setActivePresetId(imported.id);
-      setNote(`Imported “${imported.name}”`);
-      setTimeout(() => setNote(''), 2500);
+      show({ text: `Imported “${imported.name}”` }, 2500);
     } catch (e: any) {
-      setNote(e.message ?? 'Import failed — use a valid ST/OpenAI preset JSON');
+      show({ text: e.message ?? 'Import failed — use a valid ST/OpenAI preset JSON', tone: 'error' });
     }
   }
 
   return (
     <>
-      <DrawerHeader title="Presets" onClose={onClose} />
+      <DrawerHeader title="Presets" onClose={onClose} status={note} />
       <div className="drawer-body">
         <label className="field-label">Active chat preset</label>
         <select
@@ -105,21 +106,17 @@ export function PresetDrawer({ onClose }: { onClose: () => void }) {
           />
         </div>
 
-        {note && (
-          <p className="t-caption" style={{ marginTop: 10, color: note.includes('fail') || note.includes('Keep') ? 'var(--danger)' : 'var(--accent)' }}>
-            {note}
-          </p>
-        )}
-
         <p className="t-section" style={{ margin: '20px 0 10px' }}>All presets</p>
         <p className="t-caption" style={{ marginBottom: 10 }}>
           View opens the prompt composer for that preset. Delete removes it from the library.
         </p>
         <div className="preset-list">
+          <AnimatePresence initial={false}>
           {presets.map((p) => {
             const active = p.id === settings.activePresetId;
             return (
-              <div key={p.id} className={`preset-list-row${active ? ' is-active' : ''}`}>
+              <motion.div key={p.id} className={`preset-list-row${active ? ' is-active' : ''}`}
+                layout="position" transition={spring.base} exit={{ opacity: 0 }}>
                 <button
                   type="button"
                   className="preset-list-main"
@@ -152,9 +149,10 @@ export function PresetDrawer({ onClose }: { onClose: () => void }) {
                 >
                   <Trash2 size={15} />
                 </button>
-              </div>
+              </motion.div>
             );
           })}
+          </AnimatePresence>
         </div>
 
         <p className="t-section" style={{ margin: '22px 0 10px' }}>Samplers</p>

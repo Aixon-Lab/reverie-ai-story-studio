@@ -5,11 +5,14 @@
  * Each mind can then be tuned individually from its own page (`/mind`), and
  * "Apply to every existing mind" pushes these down to all of them at once.
  */
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Check, ExternalLink } from 'lucide-react';
 import { Range } from '../Range';
 import { GlobeLoader } from '../GlobeLoader';
 import { DrawerHeader } from './DrawerHost';
+import { SoftReveal } from '../SoftReveal';
+import { useConfirm } from '../ConfirmDialog';
+import { useMergedSave } from '../../lib/useMergedSave';
 import { useNavigate } from 'react-router-dom';
 import type { BrainSettings } from '@shared/types';
 import { api, type BrainSummary, type ModelLimits } from '../../api';
@@ -39,6 +42,8 @@ const CADENCE: { label: string; value: number; hint: string }[] = [
 
 export function BrainDrawer({ onClose }: { onClose: () => void }) {
   const { settings, saveSettings } = useApp();
+  const confirm = useConfirm();
+  const [mindsError, setMindsError] = useState(false);
   const nav = useNavigate();
   const [minds, setMinds] = useState<BrainSummary[]>([]);
   const [limits, setLimits] = useState<ModelLimits | null>(null);
@@ -48,8 +53,13 @@ export function BrainDrawer({ onClose }: { onClose: () => void }) {
 
   const brain: BrainSettings = { ...DEFAULTS, ...(settings?.brain ?? {}) };
 
+  function loadMinds() {
+    setMindsError(false);
+    api.brain.list().then(setMinds).catch(() => setMindsError(true));
+  }
+  useEffect(() => { loadMinds(); }, []);
+
   useEffect(() => {
-    api.brain.list().then(setMinds).catch(() => setMinds([]));
     api.brain.limits({ share: brain.shareOfContext, reservedOutput: 1024 })
       .then(setLimits)
       .catch(() => setLimits(null));
@@ -60,9 +70,11 @@ export function BrainDrawer({ onClose }: { onClose: () => void }) {
     setApplied(0);
     setError('');
     try {
-      await saveSettings({ brain: { ...brain, ...next } });
+      await saveSettings((s) => ({ brain: { ...DEFAULTS, ...s.brain, ...next } }));
+      return true;
     } catch (err: any) {
       setError(err?.message ?? 'Could not save.');
+      return false;
     }
   }
 
@@ -76,23 +88,30 @@ export function BrainDrawer({ onClose }: { onClose: () => void }) {
    * stuck was whichever response happened to land last, not the one you chose.
    */
   const [draft, setDraft] = useState<Partial<BrainSettings>>({});
-  const draftTimer = useRef<number | null>(null);
+  // Merged and flushed on close, so two sliders or a quick exit lose nothing.
+  const saveLater = useMergedSave<Partial<BrainSettings>>(async (next) => {
+    if (!await patch(next)) return;
+    // Drop only what has not moved again since it was sent.
+    setDraft((d) => Object.fromEntries(
+      Object.entries(d).filter(([k, v]) => next[k as keyof BrainSettings] !== v),
+    ));
+  }, 260);
   function patchLater(next: Partial<BrainSettings>) {
     setDraft((d) => ({ ...d, ...next }));
-    if (draftTimer.current) window.clearTimeout(draftTimer.current);
-    draftTimer.current = window.setTimeout(() => {
-      draftTimer.current = null;
-      setDraft({});
-      void patch(next);
-    }, 260);
+    saveLater(next);
   }
-  useEffect(() => () => { if (draftTimer.current) window.clearTimeout(draftTimer.current); }, []);
 
   /** What the controls show: the pending drag if there is one, else the saved value. */
   const shown: BrainSettings = { ...brain, ...draft };
 
   /** Push the current defaults onto every mind that already exists. */
   async function applyToAll() {
+    if (!await confirm({
+      title: `Apply to all ${minds.length} mind${minds.length === 1 ? '' : 's'}?`,
+      body: 'Their individual settings are replaced by these defaults.',
+      confirmLabel: 'Apply',
+    })) return;
+    setApplied(0);
     setApplying(true);
     setError('');
     let ok = 0;
@@ -127,7 +146,7 @@ export function BrainDrawer({ onClose }: { onClose: () => void }) {
         These are the defaults a new mind starts with; every mind can be tuned on its own page.
       </p>
 
-      {error && <p className="sec-note" style={{ color: 'var(--danger)' }}>{error}</p>}
+      <SoftReveal show={!!error}><p className="sec-note" role="alert" style={{ color: 'var(--danger)' }}>{error}</p></SoftReveal>
 
       <section className="sec-section">
         <h3 className="sec-h">Memory active</h3>
@@ -208,14 +227,14 @@ export function BrainDrawer({ onClose }: { onClose: () => void }) {
 
       <section className="sec-section">
         <h3 className="sec-h">Share of the model's context</h3>
-        {limits && (
-          <p className="t-caption">
+        <p className="t-caption drawer-reserve">
+          {limits && <>
             {limits.model} · {limits.contextTokens.toLocaleString()} token window
             {limits.plan && (
               <> | estimated memory ceiling {limits.plan.brainCap.toLocaleString()} tokens before prompt costs</>
             )}
-          </p>
-        )}
+          </>}
+        </p>
         <label className="mind-slider">
           <span>
             Memory may use <b>{Math.round(shown.shareOfContext * 100)}%</b>{' '}
@@ -228,12 +247,12 @@ export function BrainDrawer({ onClose }: { onClose: () => void }) {
             onChange={(e) => patchLater({ shareOfContext: Number(e.target.value) / 100 })}
           />
         </label>
-        {shown.shareOfContext === 0 && (
+        <SoftReveal show={shown.shareOfContext === 0}>
           <p className="t-caption" style={{ color: 'var(--danger)' }}>
             At 0% no memory reaches the model at all — characters keep everything they have
             learned, they are simply never told any of it.
           </p>
-        )}
+        </SoftReveal>
         <p className="t-caption">
           Memory can never take more than a third of the window — the rest is always the
           conversation. Until a mind is big enough to fill its share it takes only what it needs.
@@ -275,10 +294,12 @@ export function BrainDrawer({ onClose }: { onClose: () => void }) {
 
       <section className="sec-section">
         <h3 className="sec-h">Existing minds</h3>
-        <p className="t-caption">
-          {minds.length
-            ? `${minds.length} mind${minds.length === 1 ? '' : 's'} across your conversations · ${totalMemories} memories in total.`
-            : 'No minds yet — they appear as you chat.'}
+        <p className="t-caption drawer-reserve">
+          {mindsError
+            ? <span role="alert">Could not load your minds. <button type="button" className="btn btn-ghost btn-sm" onClick={loadMinds}>Retry</button></span>
+            : minds.length
+              ? `${minds.length} mind${minds.length === 1 ? '' : 's'} across your conversations · ${totalMemories} memories in total.`
+              : 'No minds yet — they appear as you chat.'}
         </p>
         <div className="btn-row" style={{ marginTop: 8, flexWrap: 'wrap' }}>
           <button
@@ -286,11 +307,11 @@ export function BrainDrawer({ onClose }: { onClose: () => void }) {
             disabled={!minds.length || applying}
             onClick={() => void applyToAll()}
           >
-            {applying
-              ? <><GlobeLoader size={13} /> Applying…</>
-              : applied
-                ? <><Check size={13} /> Applied to {applied}</>
-                : 'Apply to every existing mind'}
+            <span className="m-stack">
+              <span data-off={applying || !!applied || undefined}>Apply to every existing mind</span>
+              <span data-off={!applying || undefined}>{applying && <GlobeLoader size={13} />} Applying…</span>
+              <span data-off={applying || !applied || undefined}><Check size={13} /> Applied to {applied}</span>
+            </span>
           </button>
           <button
             className="btn btn-ghost btn-sm"

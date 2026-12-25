@@ -4,6 +4,7 @@ const state = vi.hoisted(() => ({ keys: ['text.openrouter.apiKey'] }));
 vi.mock('../store', () => ({ useApp: () => ({ settings: { embedding: { provider: 'disabled', model: '' } },
   secretKeys: state.keys, saveSettings: vi.fn(), loadAll: vi.fn(), setDrawer: vi.fn() }) }));
 vi.mock('../api', () => ({ api: {} }));
+vi.mock('./ConfirmDialog', () => ({ useConfirm: () => vi.fn() }));
 import { EmbeddingSettings } from './EmbeddingSettings';
 beforeEach(() => { state.keys = ['text.openrouter.apiKey']; });
 describe('embedding connection UI', () => {

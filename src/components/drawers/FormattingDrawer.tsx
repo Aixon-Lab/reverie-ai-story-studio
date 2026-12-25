@@ -12,7 +12,9 @@ import {
 import { api } from '../../api';
 import { useApp } from '../../store';
 import { DrawerHeader } from './DrawerHost';
-import { useConfirm } from '../ConfirmDialog';
+import { useConfirm, usePrompt } from '../ConfirmDialog';
+import { useSlidingIndicator } from '../motion/useSlidingIndicator';
+import { DraftNumber, useCloseGuard, useStatus } from './drawerKit';
 
 type Tab = 'sysprompt' | 'instruct' | 'context' | 'reasoning';
 type AnyFmt = InstructPreset | ContextPreset | SyspromptPreset | ReasoningPreset;
@@ -24,13 +26,21 @@ const TAB_LABEL: Record<Tab, string> = {
   reasoning: 'Reasoning',
 };
 
+/** Unsaved editor work, kept if the drawer is switched away from. */
+let stash: { tab: Tab; draft: AnyFmt } | null = null;
+
 export function FormattingDrawer({ onClose }: { onClose: () => void }) {
   const confirm = useConfirm();
   const { settings, instruct, context, sysprompt, reasoning, saveSettings, loadAll } = useApp();
-  const [tab, setTab] = useState<Tab>('sysprompt');
-  const [draft, setDraft] = useState<AnyFmt | null>(null);
-  const [status, setStatus] = useState('');
-  const [dirty, setDirty] = useState(false);
+  const ask = usePrompt();
+  const [tab, setTab] = useState<Tab>(() => stash?.tab ?? 'sysprompt');
+  const [draft, setDraft] = useState<AnyFmt | null>(() => stash?.draft ?? null);
+  const [status, show] = useStatus();
+  const [dirty, setDirty] = useState(() => !!stash);
+  const [busy, setBusy] = useState(false);
+  const tabs = useSlidingIndicator();
+  const latest = useRef({ tab, draft, dirty });
+  latest.current = { tab, draft, dirty };
   const fileRef = useRef<HTMLInputElement>(null);
 
   const lists = useMemo(
@@ -61,17 +71,48 @@ export function FormattingDrawer({ onClose }: { onClose: () => void }) {
   useEffect(() => {
     if (!settings) return;
     const found = list.find((x) => x.id === activeId) ?? list[0] ?? blankFor(tab);
+    // A reloaded list (import, key save elsewhere) must not overwrite edits in progress.
+    if (latest.current.dirty && latest.current.draft?.id === found.id) return;
     setDraft(JSON.parse(JSON.stringify(found)));
     setDirty(false);
-    setStatus('');
+    stash = null;
     // eslint-disable-next-line react-hooks/exhaustive-deps -- only re-seed on tab/active/list identity
   }, [tab, activeId, list]);
+
+  useEffect(() => () => {
+    const { tab: t, draft: d, dirty: unsaved } = latest.current;
+    stash = d && unsaved ? { tab: t, draft: d } : null;
+  }, []);
+
+  useCloseGuard(async () => {
+    if (!latest.current.dirty) return true;
+    const ok = await confirm({
+      title: 'Discard unsaved edits?',
+      body: 'Changes you have made here will be lost.',
+      confirmLabel: 'Discard',
+      danger: true,
+    });
+    // Cleared in state too: the closing drawer renders again before it unmounts.
+    if (ok) { latest.current.dirty = false; setDirty(false); }
+    return ok;
+  });
 
   if (!settings || !draft) return null;
 
   function flash(msg: string) {
-    setStatus(msg);
-    setTimeout(() => setStatus(''), 2000);
+    show({ text: msg });
+  }
+
+  /** One action at a time, and every failure is said out loud. */
+  async function attempt(work: () => Promise<void>, failed: string) {
+    setBusy(true);
+    try {
+      await work();
+    } catch (err: any) {
+      show({ text: err?.message || failed, tone: 'error' });
+    } finally {
+      setBusy(false);
+    }
   }
 
   function patchDraft(partial: Record<string, unknown>) {
@@ -86,37 +127,40 @@ export function FormattingDrawer({ onClose }: { onClose: () => void }) {
       confirmLabel: 'Discard',
       danger: true,
     })) return;
-    await saveSettings({ [settingKeys[tab]]: id } as Partial<AppSettings>);
+    latest.current.dirty = false;
+    setDirty(false);
+    await attempt(() => saveSettings({ [settingKeys[tab]]: id } as Partial<AppSettings>), 'Could not switch preset.');
   }
 
   async function save() {
     if (!draft) return;
-    try {
-      const saved = await updateFor(tab, draft.id, draft);
+    const sent = draft;
+    await attempt(async () => {
+      const saved = await updateFor(tab, sent.id, sent);
       await loadAll();
       await saveSettings({ [settingKeys[tab]]: saved.id } as Partial<AppSettings>);
-      setDraft(JSON.parse(JSON.stringify(saved)));
-      setDirty(false);
+      // Anything typed while this was in flight is still unsaved.
+      if (latest.current.draft === sent) {
+        setDraft(JSON.parse(JSON.stringify(saved)));
+        setDirty(false);
+        stash = null;
+      }
       flash('Saved');
-    } catch (err: any) {
-      setStatus(err.message);
-    }
+    }, 'Could not save.');
   }
 
   async function saveAs() {
     if (!draft) return;
-    const name = prompt('Save as new preset name:', `${draft.name} (copy)`);
+    const name = await ask({ title: 'Save as new preset', label: 'Preset name', initial: `${draft.name} (copy)` });
     if (!name?.trim()) return;
-    try {
+    await attempt(async () => {
       const created = await createFor(tab, { ...draft, name: name.trim() });
       await loadAll();
       await saveSettings({ [settingKeys[tab]]: created.id } as Partial<AppSettings>);
       setDraft(JSON.parse(JSON.stringify(created)));
       setDirty(false);
       flash(`Saved as “${created.name}”`);
-    } catch (err: any) {
-      setStatus(err.message);
-    }
+    }, 'Could not save.');
   }
 
   async function createNew() {
@@ -126,18 +170,17 @@ export function FormattingDrawer({ onClose }: { onClose: () => void }) {
       confirmLabel: 'Discard',
       danger: true,
     })) return;
-    const name = prompt('New preset name:', `New ${TAB_LABEL[tab]}`);
+    const name = await ask({ title: 'New preset', label: 'Preset name', initial: `New ${TAB_LABEL[tab]}`, confirmLabel: 'Create' });
     if (!name?.trim()) return;
-    try {
+    await attempt(async () => {
+      latest.current.dirty = false;
       const blank = blankFor(tab);
       const created = await createFor(tab, { ...blank, name: name.trim() });
       await loadAll();
       await saveSettings({ [settingKeys[tab]]: created.id } as Partial<AppSettings>);
       setDirty(false);
       flash('Created');
-    } catch (err: any) {
-      setStatus(err.message);
-    }
+    }, 'Could not create the preset.');
   }
 
   async function remove() {
@@ -148,39 +191,49 @@ export function FormattingDrawer({ onClose }: { onClose: () => void }) {
       confirmLabel: 'Delete',
       danger: true,
     })) return;
-    try {
+    await attempt(async () => {
       await deleteFor(tab, draft.id);
+      latest.current.dirty = false;
+      setDirty(false);
       await loadAll();
       const remaining = (await listFor(tab)).filter((x) => x.id !== draft.id);
       const nextId = remaining[0]?.id ?? blankFor(tab).id;
       await saveSettings({ [settingKeys[tab]]: nextId } as Partial<AppSettings>);
       flash('Deleted');
-    } catch (err: any) {
-      setStatus(err.message);
-    }
+    }, 'Could not delete the preset.');
   }
 
   async function importFile(file: File) {
-    const json = JSON.parse(await file.text());
-    if (tab === 'instruct') await api.importInstruct(file.name, json);
-    else if (tab === 'context') await api.importContext(file.name, json);
-    else if (tab === 'sysprompt') await api.importSysprompt(file.name, json);
-    else await api.importReasoning(file.name, json);
-    await loadAll();
-    flash('Imported');
+    await attempt(async () => {
+      let json: unknown;
+      try {
+        json = JSON.parse(await file.text());
+      } catch {
+        throw new Error(`${file.name} is not valid JSON.`);
+      }
+      if (tab === 'instruct') await api.importInstruct(file.name, json);
+      else if (tab === 'context') await api.importContext(file.name, json);
+      else if (tab === 'sysprompt') await api.importSysprompt(file.name, json);
+      else await api.importReasoning(file.name, json);
+      await loadAll();
+      flash('Imported');
+    }, 'Import failed.');
   }
 
   return (
     <>
-      <DrawerHeader title="Message format" onClose={onClose} />
+      <DrawerHeader title="Message format" onClose={onClose}
+        status={status ?? (dirty ? { text: 'Unsaved', tone: 'muted' } : null)} />
       <div className="drawer-body">
-        <div className="rail-tabs" style={{ marginBottom: 14 }}>
+        <div ref={tabs} className="rail-tabs m-underline" role="tablist" style={{ marginBottom: 14 }}>
           {(['sysprompt', 'instruct', 'context', 'reasoning'] as Tab[]).map((t) => (
             <button
               key={t}
               type="button"
               className="rail-tab"
               data-active={tab === t || undefined}
+              role="tab"
+              aria-selected={tab === t}
               onClick={async () => {
                 if (dirty && tab !== t && !await confirm({
                   title: 'Discard unsaved edits?',
@@ -188,6 +241,8 @@ export function FormattingDrawer({ onClose }: { onClose: () => void }) {
                   confirmLabel: 'Discard',
                   danger: true,
                 })) return;
+                latest.current.dirty = false;
+                setDirty(false);
                 setTab(t);
               }}
             >
@@ -224,9 +279,9 @@ export function FormattingDrawer({ onClose }: { onClose: () => void }) {
                 type="checkbox"
                 checked={settings.reasoningSettings.autoParse}
                 onChange={(e) =>
-                  void saveSettings({
-                    reasoningSettings: { ...settings.reasoningSettings, autoParse: e.target.checked },
-                  })
+                  void saveSettings((s) => ({
+                    reasoningSettings: { ...s.reasoningSettings, autoParse: e.target.checked },
+                  }))
                 }
               />
               <span>Auto-parse reasoning blocks</span>
@@ -236,9 +291,9 @@ export function FormattingDrawer({ onClose }: { onClose: () => void }) {
                 type="checkbox"
                 checked={settings.reasoningSettings.addToPrompts}
                 onChange={(e) =>
-                  void saveSettings({
-                    reasoningSettings: { ...settings.reasoningSettings, addToPrompts: e.target.checked },
-                  })
+                  void saveSettings((s) => ({
+                    reasoningSettings: { ...s.reasoningSettings, addToPrompts: e.target.checked },
+                  }))
                 }
               />
               <span>Add reasoning to prompts</span>
@@ -248,28 +303,22 @@ export function FormattingDrawer({ onClose }: { onClose: () => void }) {
                 type="checkbox"
                 checked={settings.reasoningSettings.autoExpand}
                 onChange={(e) =>
-                  void saveSettings({
-                    reasoningSettings: { ...settings.reasoningSettings, autoExpand: e.target.checked },
-                  })
+                  void saveSettings((s) => ({
+                    reasoningSettings: { ...s.reasoningSettings, autoExpand: e.target.checked },
+                  }))
                 }
               />
               <span>Auto-expand reasoning UI</span>
             </label>
             <div style={{ marginTop: 8 }}>
               <label className="field-label">Max reasoning additions (0 = unlimited)</label>
-              <input
-                className="input"
-                type="number"
+              <DraftNumber
                 min={0}
+                delay={500}
                 value={settings.reasoningSettings.maxAdditions}
-                onChange={(e) =>
-                  void saveSettings({
-                    reasoningSettings: {
-                      ...settings.reasoningSettings,
-                      maxAdditions: Number(e.target.value) || 0,
-                    },
-                  })
-                }
+                onCommit={(n) => saveSettings((s) => ({
+                  reasoningSettings: { ...s.reasoningSettings, maxAdditions: Math.max(0, n) },
+                }))}
               />
             </div>
           </div>
@@ -288,7 +337,7 @@ export function FormattingDrawer({ onClose }: { onClose: () => void }) {
         </div>
 
         <div className="preset-actions">
-          <button type="button" className="btn btn-primary btn-sm" disabled={!dirty} onClick={() => void save()}>
+          <button type="button" className="btn btn-primary btn-sm" disabled={!dirty || busy} onClick={() => void save()}>
             Save
           </button>
           <button type="button" className="btn btn-secondary btn-sm" onClick={() => void saveAs()}>
@@ -317,12 +366,6 @@ export function FormattingDrawer({ onClose }: { onClose: () => void }) {
               e.target.value = '';
             }}
           />
-          {status && (
-            <span className="t-caption" style={{ color: 'var(--accent)', alignSelf: 'center' }}>{status}</span>
-          )}
-          {dirty && !status && (
-            <span className="t-caption" style={{ color: 'var(--ink-faint)', alignSelf: 'center' }}>Unsaved</span>
-          )}
         </div>
 
         <div style={{ marginTop: 18 }}>
@@ -334,6 +377,7 @@ export function FormattingDrawer({ onClose }: { onClose: () => void }) {
           />
         </div>
 
+        <div key={tab} className="m-fade">
         {tab === 'sysprompt' && (
           <SyspromptEditor draft={draft as SyspromptPreset} onChange={patchDraft} />
         )}
@@ -346,6 +390,7 @@ export function FormattingDrawer({ onClose }: { onClose: () => void }) {
         {tab === 'reasoning' && (
           <ReasoningEditor draft={draft as ReasoningPreset} onChange={patchDraft} />
         )}
+        </div>
 
         <p className="t-caption" style={{ marginTop: 20 }}>
           {list.length} {TAB_LABEL[tab].toLowerCase()} presets · edit freely, then Save or Save As.

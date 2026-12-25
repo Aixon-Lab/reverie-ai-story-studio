@@ -21,6 +21,10 @@ import { api, fileToBase64 } from '../api';
 import { useApp } from '../store';
 import { PortraitCropEditor } from '../components/PortraitCropEditor';
 import { useConfirm } from '../components/ConfirmDialog';
+import { SoftReveal } from '../components/SoftReveal';
+import { Presence } from '../components/motion/Presence';
+import { smoothHeight } from '../components/motion/smoothHeight';
+import { AsyncButton, fadeWhenLoaded, StatusPill, useModal, useStatus } from '../components/pageKit';
 
 const EMPTY: Partial<CharacterCard> = {
   name: '',
@@ -40,8 +44,46 @@ const EMPTY: Partial<CharacterCard> = {
 
 type EntryMode = 'hub' | 'edit';
 
+/** What an AI run may overwrite, kept so one click can put it back. */
+type AiUndo = { fields: Partial<CharacterCard>; pack: CharacterCreatorPack; label: string };
+
+const AI_FIELDS = [
+  'name', 'description', 'personality', 'first_mes', 'mes_example', 'tags',
+  'system_prompt', 'post_history_instructions', 'creator_notes',
+] as const;
+
+function aiFields(card: Partial<CharacterCard>): Partial<CharacterCard> {
+  return Object.fromEntries(AI_FIELDS.map((k) => [k, card[k]])) as Partial<CharacterCard>;
+}
+
+function parsePack(text: string): CharacterCreatorPack | null {
+  try {
+    const parsed = JSON.parse(text) as CharacterCreatorPack;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    if (parsed.physical) parsed.physical.age = Math.max(19, Number(parsed.physical.age) || 19);
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
 /** A cropped portrait held in memory until the character exists on disk. */
 type StagedPhoto = { id: string; b64: string; url: string };
+
+/**
+ * Unsaved work set aside when you leave the Creator, and handed back when you
+ * return. Memory only: it never touches disk, and a reload still starts clean.
+ */
+let setAside: null | {
+  card: Partial<CharacterCard>;
+  pack: CharacterCreatorPack;
+  setting: SettingKind;
+  gist: string;
+  avatarPreview: string | null;
+  pendingAvatarB64: string | null;
+  staged: StagedPhoto[];
+  stagedActiveId: string | undefined;
+} = null;
 
 export function CharacterCreator() {
   const { id } = useParams<{ id?: string }>();
@@ -56,8 +98,21 @@ export function CharacterCreator() {
   const [pack, setPack] = useState<CharacterCreatorPack>(emptyPack('modern'));
   const [setting, setSetting] = useState<SettingKind>('modern');
   const [gist, setGist] = useState('');
-  const [status, setStatus] = useState('');
-  const [error, setError] = useState('');
+  const toast = useStatus();
+  const setStatus = toast.flash;
+  const setError = (text: string) => (text ? toast.fail(text) : toast.clear());
+  const [missing, setMissing] = useState('');
+  const [attempt, setAttempt] = useState(0);
+  const [importing, setImporting] = useState(false);
+  const [removing, setRemoving] = useState<string | null>(null);
+  const [undo, setUndo] = useState<AiUndo | null>(null);
+  const [filled, setFilled] = useState(false);
+  /** Raw text while a parsed field is being typed in; null shows the stored value. */
+  const [tagsDraft, setTagsDraft] = useState<string | null>(null);
+  const [jsonDraft, setJsonDraft] = useState<string | null>(null);
+  /** Bumped to drop the result of an AI run nobody is waiting for. */
+  const runRef = useRef(0);
+  const touched = useRef(false);
   const [busy, setBusy] = useState<'gist' | 'vision' | 'save' | null>(null);
   const [booting, setBooting] = useState(!!(id || undefined));
   const [poolQ, setPoolQ] = useState('');
@@ -91,10 +146,40 @@ export function CharacterCreator() {
   const [stagedActiveId, setStagedActiveId] = useState<string | undefined>();
   /** Remaining files from a multi-select, cropped one after another. */
   const [cropQueue, setCropQueue] = useState<File[]>([]);
+  const latest = useRef({ card, pack, setting, gist, avatarPreview, pendingAvatarB64, staged, stagedActiveId, mode });
+  latest.current = { card, pack, setting, gist, avatarPreview, pendingAvatarB64, staged, stagedActiveId, mode };
+  useEffect(() => {
+    const work = setAside;
+    const route = id || search.get('id') || undefined;
+    if (work && search.get('new') !== '1' && (!route || work.card.id === route)) {
+      setAside = null;
+      cardIdRef.current = work.card.id;
+      // So a double-run of this effect (strict mode) sets the same work aside again.
+      latest.current = { ...work, mode: 'edit' };
+      setCard(work.card); setPack(work.pack); setSetting(work.setting); setGist(work.gist);
+      setAvatarPreview(work.avatarPreview); setPendingAvatarB64(work.pendingAvatarB64);
+      setStaged(work.staged); setStagedActiveId(work.stagedActiveId);
+      setMode('edit');
+      touched.current = true;
+      if (work.card.id) void loadPhotos(work.card.id);
+      setStatus('Your unsaved changes are still here');
+    }
+    return () => {
+      const now = latest.current;
+      if (now.mode === 'edit' && (touched.current || now.staged.length)) {
+        const { mode: _mode, ...rest } = now;
+        setAside = rest;
+      }
+    };
+  }, []);
+
   const fileRef = useRef<HTMLInputElement>(null);
   const cardFileRef = useRef<HTMLInputElement>(null);
 
   const loadId = id || search.get('id') || undefined;
+  const cardIdRef = useRef(card.id);
+  cardIdRef.current = card.id;
+  const visionDialog = useModal(() => setVisionConfirm(false));
 
   useEffect(() => {
     void refreshCharacters();
@@ -122,25 +207,46 @@ export function CharacterCreator() {
   }, [visionConfirm]);
 
   useEffect(() => {
+    setMissing('');
     if (!loadId) {
       setBooting(false);
       return;
     }
     setMode('edit');
+    // Already open (just saved, picked or imported): no loader, no refetch.
+    if (cardIdRef.current === loadId) {
+      setBooting(false);
+      return;
+    }
+    let live = true;
     setBooting(true);
     api.listCharacters().then((cs) => {
+      if (!live) return;
       const found = cs.find((c) => c.id === loadId);
       if (!found) {
-        setError('Character not found');
+        setMissing('That character no longer exists.');
         return;
       }
       applyCard(found);
-    }).catch((e) => setError(e.message))
-      .finally(() => setBooting(false));
-  }, [loadId]);
+    }).catch((e) => { if (live) setMissing(e?.message ?? 'Could not open that character.'); })
+      .finally(() => { if (live) setBooting(false); });
+    return () => { live = false; };
+  }, [loadId, attempt]);
+
+  /** Forget anything tied to the card being left: AI runs, undo, raw text. */
+  function leaveDraft() {
+    runRef.current++;
+    setBusy((b) => (b === 'save' ? b : null));
+    setUndo(null);
+    setTagsDraft(null);
+    setJsonDraft(null);
+    touched.current = false;
+  }
 
   function applyCard(c: CharacterCard) {
+    leaveDraft();
     clearStaged();
+    cardIdRef.current = c.id;
     setCard(c);
     setAvatarPreview(c.avatar ?? null);
     setPendingAvatarB64(null);
@@ -158,7 +264,9 @@ export function CharacterCreator() {
 
   /** Drop every trace of whatever character was last open. */
   function resetDraft() {
+    leaveDraft();
     clearStaged();
+    cardIdRef.current = undefined;
     setCard({ ...EMPTY });
     setPack(emptyPack(setting));
     setGist('');
@@ -186,7 +294,17 @@ export function CharacterCreator() {
   }
 
   /** Back to the library — the hub must not keep editing state alive behind it. */
-  function backToHub() {
+  async function backToHub() {
+    if (touched.current || staged.length) {
+      const ok = await confirm({
+        title: 'Discard unsaved changes?',
+        body: 'This character has changes that are not saved yet.',
+        confirmLabel: 'Discard',
+        cancelLabel: 'Keep editing',
+        danger: true,
+      });
+      if (!ok) return;
+    }
     resetDraft();
     setMode('hub');
     nav('/creator');
@@ -209,7 +327,9 @@ export function CharacterCreator() {
   }
 
   async function importCardFile(file: File) {
+    if (importing) return;
     setError('');
+    setImporting(true);
     try {
       if (!/\.(png|json)$/i.test(file.name)) {
         setError('Import .png or .json character cards');
@@ -223,6 +343,8 @@ export function CharacterCreator() {
       setStatus('Card imported');
     } catch (e: any) {
       setError(e.message ?? 'Import failed');
+    } finally {
+      setImporting(false);
     }
   }
 
@@ -242,6 +364,7 @@ export function CharacterCreator() {
     }
     try {
       const r = await api.listPhotos(characterId);
+      if (cardIdRef.current !== characterId) return;
       setPhotos(r.photos);
       setActivePhotoId(r.activePhotoId);
       if (Number.isFinite(r.max) && r.max > 0) setMaxPhotos(r.max);
@@ -280,8 +403,7 @@ export function CharacterCreator() {
     setPendingCrop({ file: first, url: URL.createObjectURL(first) });
     setMode('edit');
     // Keep the "only N of M taken" warning if there was one.
-    if (accepted.length === images.length) setError('');
-    setStatus(rest.length ? `Crop portrait 1 of ${accepted.length}` : 'Crop portrait to 3:4');
+    if (accepted.length === images.length) setStatus(rest.length ? `Crop portrait 1 of ${accepted.length}` : 'Crop portrait to 3:4');
   }
 
   /** Advance to the next queued file, or close the cropper. */
@@ -429,19 +551,16 @@ export function CharacterCreator() {
       return;
     }
 
-    try {
-      // Only the first photo of an empty gallery takes over the profile picture;
-      // a batch must not have its last image silently hijack the portrait.
-      const isFirst = photos.length === 0;
-      const updated = await api.addPhoto(card.id, b64, { select: isFirst });
-      setCard(updated);
-      if (isFirst) setAvatarPreview(updated.avatar ?? null);
-      await loadPhotos(card.id);
-      await refreshCharacters();
-      setStatus(cropQueue.length ? `Added — ${cropQueue.length} more to crop` : 'Photo added ✓');
-    } catch (e: any) {
-      setError(e?.message ?? 'Could not add that photo.');
-    }
+    // Only the first photo of an empty gallery takes over the profile picture;
+    // a batch must not have its last image silently hijack the portrait.
+    const isFirst = photos.length === 0;
+    // A failure here throws to the editor, which stays open with the crop intact.
+    const updated = await api.addPhoto(card.id, b64, { select: isFirst });
+    setCard(updated);
+    if (isFirst) setAvatarPreview(updated.avatar ?? null);
+    await loadPhotos(card.id);
+    await refreshCharacters().catch(() => {});
+    setStatus(cropQueue.length ? `Added — ${cropQueue.length} more to crop` : 'Photo added ✓');
     nextInQueue();
   }
 
@@ -450,8 +569,14 @@ export function CharacterCreator() {
       setError('Name is required');
       return;
     }
+    if (jsonDraft !== null && !parsePack(jsonDraft)) {
+      setError('The domain pack is not valid JSON — fix it before saving.');
+      return;
+    }
     setBusy('save');
     setError('');
+    /** The card itself is on disk, so anything failing after is a photo. */
+    let cardSaved: string | undefined;
     try {
       const payload: Partial<CharacterCard> = {
         ...card,
@@ -465,6 +590,10 @@ export function CharacterCreator() {
       const saved = card.id
         ? await api.updateCharacter(card.id, payload)
         : await api.createCharacter(payload);
+      // Take the id at once: if a photo fails, saving again must update, not duplicate.
+      cardIdRef.current = saved.id;
+      cardSaved = saved.id;
+      setCard(saved);
       let final = saved;
       if (staged.length) {
         // Upload in the order they were cropped; only the chosen one takes the
@@ -472,9 +601,12 @@ export function CharacterCreator() {
         const activeId = stagedActiveId ?? staged[0].id;
         for (const p of staged) {
           final = await api.addPhoto(saved.id, p.b64, { select: p.id === activeId });
+          setCard(final);
+          if (p.id === activeId) setAvatarPreview(final.avatar ?? null);
+          setStaged((prev) => prev.filter((x) => x.id !== p.id));
+          URL.revokeObjectURL(p.url);
         }
-        clearStaged();
-        await loadPhotos(saved.id);
+        setStagedActiveId(undefined);
         setPendingAvatarB64(null);
       } else if (pendingAvatarB64) {
         final = await api.setAvatar(saved.id, pendingAvatarB64);
@@ -482,11 +614,20 @@ export function CharacterCreator() {
       }
       setCard(final);
       setAvatarPreview(final.avatar ?? avatarPreview);
-      await refreshCharacters();
+      await loadPhotos(saved.id);
+      await refreshCharacters().catch(() => {});
+      touched.current = false;
+      setUndo(null);
       setStatus('Saved ✓');
       if (!id) nav(`/creator/${final.id}`, { replace: true });
     } catch (e: any) {
-      setError(e.message ?? 'Save failed');
+      if (cardSaved) {
+        await loadPhotos(cardSaved);
+        if (!id) nav(`/creator/${cardSaved}`, { replace: true });
+      }
+      setError(cardSaved && (staged.length || pendingAvatarB64)
+        ? `Card saved, but a photo did not upload (${e.message ?? 'unknown error'}). Press Save to retry.`
+        : e.message ?? 'Save failed');
     } finally {
       setBusy(null);
     }
@@ -509,6 +650,8 @@ export function CharacterCreator() {
       await refreshCharacters();
       void useApp.getState().refreshGroups();
       setStatus('Deleted permanently');
+      leaveDraft();
+      cardIdRef.current = undefined;
       setMode('hub');
       clearStaged();
       setCard({ ...EMPTY });
@@ -562,8 +705,12 @@ export function CharacterCreator() {
       setError('Write a gist of the character (or run image analysis first)');
       return;
     }
+    const run = ++runRef.current;
+    const before: AiUndo = { fields: aiFields(card), pack, label: 'AI filled the card' };
     setBusy('gist');
     setError('');
+    setUndo(null);
+    setFilled(false);
     try {
       /**
        * Only portrait-derived physicals are locked. Physicals the model invented
@@ -578,6 +725,9 @@ export function CharacterCreator() {
         physicalLock: visionLocked ? pack.physical : undefined,
         existingPartial: currentCardFields(),
       });
+      if (runRef.current !== run) return;
+      setTagsDraft(null);
+      setJsonDraft(null);
       const nextPack = (res.pack as CharacterCreatorPack) ?? pack;
       if (nextPack.physical) nextPack.physical.age = Math.max(19, Number(nextPack.physical.age) || 22);
       setPack({ ...nextPack, setting, gist });
@@ -593,16 +743,36 @@ export function CharacterCreator() {
         post_history_instructions: res.post_history_instructions || c.post_history_instructions,
         creator_notes: res.creator_notes || c.creator_notes,
       }));
+      setUndo(before);
+      setFilled(true);
+      touched.current = true;
       setStatus('AI filled card + domains');
     } catch (e: any) {
-      setError(e.message ?? 'Generation failed');
+      if (runRef.current === run) setError(e.message ?? 'Generation failed');
     } finally {
-      setBusy(null);
+      if (runRef.current === run) setBusy(null);
     }
+  }
+
+  function cancelAi() {
+    runRef.current++;
+    setBusy(null);
+    setStatus('Stopped — nothing was changed');
+  }
+
+  function undoAi() {
+    if (!undo) return;
+    setCard((c) => ({ ...c, ...undo.fields }));
+    setPack(undo.pack);
+    setTagsDraft(null);
+    setJsonDraft(null);
+    setUndo(null);
   }
 
   async function runVisionAi() {
     setVisionConfirm(false);
+    const run = ++runRef.current;
+    const before: AiUndo = { fields: aiFields(card), pack, label: 'Scan added physical details' };
     const b64 = pendingAvatarB64 || (avatarPreview?.startsWith('data:') ? avatarPreview.split(',')[1] : null);
     let imageBase64 = b64;
     let mime = 'image/png';
@@ -621,10 +791,15 @@ export function CharacterCreator() {
       setError('Upload or crop a portrait first');
       return;
     }
+    if (runRef.current !== run) return;
     setBusy('vision');
     setError('');
+    setUndo(null);
+    setFilled(false);
     try {
       const res = await api.analyzeCharacterImage(imageBase64, mime);
+      if (runRef.current !== run) return;
+      setJsonDraft(null);
       const physical = res.physical as CharacterCreatorPack['physical'];
       if (physical) physical.age = Math.max(19, Number(physical.age) || 22);
       const next = {
@@ -645,10 +820,13 @@ export function CharacterCreator() {
             + 'Run AI gist to complete psyche & lore.'
           : 'Vision: physical details filled — run AI gist to complete psyche & lore',
       );
+      setUndo(before);
+      setFilled(true);
+      touched.current = true;
     } catch (e: any) {
-      setError(e.message ?? 'Image analysis failed');
+      if (runRef.current === run) setError(e.message ?? 'Image analysis failed');
     } finally {
-      setBusy(null);
+      if (runRef.current === run) setBusy(null);
     }
   }
 
@@ -660,13 +838,35 @@ export function CharacterCreator() {
     );
   }, [characters, poolQ]);
 
+  const pill = <StatusPill text={toast.text} error={toast.error} onDismiss={toast.clear} />;
+  const aiRunning = busy === 'gist' || busy === 'vision';
+  const jsonInvalid = jsonDraft !== null && !parsePack(jsonDraft);
+
   if (booting) return <PageLoader label="Opening character…" />;
+
+  if (missing && loadId) {
+    return (
+      <div className="creator-page">
+        <div className="creator-inner page-missing m-fade" role="alert">
+          <p className="t-heading">Could not open this character</p>
+          <p className="t-caption">{missing}</p>
+          <div className="btn-row">
+            <button type="button" className="btn btn-secondary" onClick={() => { setMissing(''); setMode('hub'); nav('/creator'); }}>
+              ← Library
+            </button>
+            <button type="button" className="btn btn-primary" onClick={() => setAttempt((n) => n + 1)}>Retry</button>
+          </div>
+        </div>
+        {pill}
+      </div>
+    );
+  }
 
   // ---------- HUB ----------
   if (mode === 'hub') {
     return (
-      <div className="creator-page">
-        <div className="creator-inner">
+      <div key="hub" className="creator-page">
+        <div className="creator-inner m-fade">
           <header className="creator-header">
             <div>
               <h1 className="t-display-md">Character Creator</h1>
@@ -681,9 +881,14 @@ export function CharacterCreator() {
 
           <div
             className="creator-drop-hero"
-            onDragOver={(e) => e.preventDefault()}
+            onDragOver={(e) => { e.preventDefault(); e.currentTarget.classList.add('is-dragover'); }}
+            onDragLeave={(e) => {
+              if (e.currentTarget.contains(e.relatedTarget as Node)) return;
+              e.currentTarget.classList.remove('is-dragover');
+            }}
             onDrop={(e) => {
               e.preventDefault();
+              e.currentTarget.classList.remove('is-dragover');
               const dropped = Array.from(e.dataTransfer.files);
               const f = dropped[0];
               if (!f) return;
@@ -724,14 +929,22 @@ export function CharacterCreator() {
                 <ClipboardPaste size={14} />
                 Paste
               </button>
-              <label className="btn btn-secondary btn-sm" style={{ cursor: 'pointer' }}>
-                Import card
+              <label className="btn btn-secondary btn-sm" style={{ cursor: 'pointer' }} aria-busy={importing}>
+                <span className="m-stack">
+                  <span data-off={importing ? '' : undefined}>Import card</span>
+                  <span data-off={importing ? undefined : ''}>{importing && <GlobeLoader size={13} />}Importing…</span>
+                </span>
                 <input
                   ref={cardFileRef}
                   type="file"
                   accept=".png,.json,image/png,application/json"
                   hidden
-                  onChange={(e) => e.target.files?.[0] && void importCardFile(e.target.files[0])}
+                  disabled={importing}
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = '';
+                    if (file) void importCardFile(file);
+                  }}
                 />
               </label>
             </div>
@@ -750,7 +963,7 @@ export function CharacterCreator() {
             </div>
             <div className="creator-pool">
               {filteredPool.map((c) => (
-                <div key={c.id} className="creator-pool-card">
+                <div key={c.id} className={`creator-pool-card${removing === c.id ? ' is-removing' : ''}`} aria-busy={removing === c.id}>
                   <button
                     type="button"
                     className="creator-pool-open"
@@ -761,6 +974,7 @@ export function CharacterCreator() {
                   >
                     {c.avatar ? (
                       <img
+                        ref={fadeWhenLoaded}
                         className="creator-pool-img"
                         src={c.avatar}
                         alt=""
@@ -794,6 +1008,7 @@ export function CharacterCreator() {
                         danger: true,
                       });
                       if (!ok) return;
+                      setRemoving(c.id);
                       try {
                         await api.deleteCharacter(c.id);
                         await refreshCharacters();
@@ -805,6 +1020,8 @@ export function CharacterCreator() {
                         }
                       } catch (err: any) {
                         setError(err.message ?? 'Delete failed');
+                      } finally {
+                        setRemoving(null);
                       }
                     }}
                   >
@@ -812,21 +1029,26 @@ export function CharacterCreator() {
                   </button>
                 </div>
               ))}
-              {!filteredPool.length && <p className="t-caption">No characters yet — import or create one.</p>}
+              {!filteredPool.length && (
+                <p className="t-caption">
+                  {characters.length ? `No characters match “${poolQ.trim()}”.` : 'No characters yet — import or create one.'}
+                </p>
+              )}
             </div>
           </section>
         </div>
+        {pill}
       </div>
     );
   }
 
   // ---------- EDIT ----------
   return (
-    <div className="creator-page">
-      <div className="creator-inner">
+    <div key="edit" className="creator-page">
+      <div className="creator-inner m-fade">
         <header className="creator-header">
           <div>
-            <button type="button" className="btn btn-ghost btn-sm" onClick={backToHub}>
+            <button type="button" className="btn btn-ghost btn-sm" onClick={() => void backToHub()}>
               ← Library
             </button>
             <h1 className="t-display-md" style={{ marginTop: 8 }}>
@@ -841,7 +1063,7 @@ export function CharacterCreator() {
                 <button
                   type="button"
                   className="btn btn-ghost btn-sm btn-danger"
-                  disabled={busy === 'save'}
+                  disabled={busy !== null}
                   onClick={() => void deleteCharacterPermanently()}
                   title="Permanently delete this character card and avatar"
                 >
@@ -852,19 +1074,18 @@ export function CharacterCreator() {
             <button
               type="button"
               className="btn btn-primary"
-              disabled={busy === 'save' || !card.name?.trim()}
+              disabled={busy !== null || !card.name?.trim()}
+              aria-busy={busy === 'save'}
+              title={aiRunning ? 'Wait for the AI run to finish, or stop it' : !card.name?.trim() ? 'A name is required' : undefined}
               onClick={() => void saveCard()}
             >
-              {busy === 'save' ? <><GlobeLoader size={15} /> Saving…</> : 'Save'}
+              <span className="m-stack">
+                <span data-off={busy === 'save' ? '' : undefined}>Save</span>
+                <span data-off={busy === 'save' ? undefined : ''}>{busy === 'save' && <GlobeLoader size={15} />}Saving…</span>
+              </span>
             </button>
           </div>
         </header>
-
-        {(status || error) && (
-          <p className="t-caption" style={{ color: error ? 'var(--danger)' : 'var(--accent)', marginBottom: 12 }}>
-            {error || status}
-          </p>
-        )}
 
         <div className="creator-grid">
           {/* Portrait column */}
@@ -898,6 +1119,8 @@ export function CharacterCreator() {
             >
               {avatarPreview ? (
                 <img
+                  key={avatarPreview}
+                  ref={fadeWhenLoaded}
                   src={avatarPreview}
                   alt=""
                   draggable={false}
@@ -948,12 +1171,15 @@ export function CharacterCreator() {
                 type="button"
                 className="btn btn-secondary btn-sm"
                 style={{ flex: 1 }}
-                disabled={!avatarPreview || busy === 'vision'}
-                title="Analyze portrait with vision AI"
+                disabled={!avatarPreview || busy !== null}
+                aria-busy={busy === 'vision'}
+                title={avatarPreview ? 'Analyze portrait with vision AI' : 'Add a portrait first'}
                 onClick={() => setVisionConfirm(true)}
               >
-                {busy === 'vision' ? <GlobeLoader size={14} /> : <IconAi size={14} />}
-                {busy === 'vision' ? 'Scanning…' : 'Scan'}
+                <span className="m-stack">
+                  <span data-off={busy === 'vision' ? '' : undefined}><IconAi size={14} />Scan</span>
+                  <span data-off={busy === 'vision' ? undefined : ''}>{busy === 'vision' && <GlobeLoader size={14} />}Scanning…</span>
+                </span>
               </button>
             </div>
             <PhotoGallery
@@ -975,11 +1201,12 @@ export function CharacterCreator() {
 
           {/* Editor column */}
           <div className="creator-fields">
-            <div className="creator-ai-panel">
+            <div className="creator-ai-panel" onInput={() => { touched.current = true; }}>
               <label className="field-label">Setting world</label>
               <select
                 className="input"
                 value={setting}
+                disabled={aiRunning}
                 onChange={(e) => {
                   const s = e.target.value as SettingKind;
                   setSetting(s);
@@ -995,6 +1222,7 @@ export function CharacterCreator() {
                 className="textarea"
                 rows={3}
                 value={gist}
+                readOnly={aiRunning}
                 onChange={(e) => setGist(e.target.value)}
                 placeholder="e.g. Cold elven princess who fled a political marriage; soft spot for street musicians…"
               />
@@ -1002,7 +1230,8 @@ export function CharacterCreator() {
                 type="button"
                 className="btn btn-primary"
                 style={{ marginTop: 10, width: '100%' }}
-                disabled={busy === 'gist'}
+                disabled={busy !== null}
+                aria-busy={busy === 'gist'}
                 onClick={() => void runGistAi()}
               >
                 {busy === 'gist' ? <GlobeLoader size={16} /> : <IconAi size={16} />}
@@ -1012,6 +1241,18 @@ export function CharacterCreator() {
                     ? 'AI Fill again — rebuild from what’s in the fields now'
                     : 'AI Fill — full card from gist'}
               </button>
+              <SoftReveal show={aiRunning}>
+                <div className="creator-ai-note">
+                  <span className="t-caption">Fields are locked until this finishes.</span>
+                  <button type="button" className="btn btn-ghost btn-sm" onClick={cancelAi}>Stop</button>
+                </div>
+              </SoftReveal>
+              <SoftReveal show={!!undo && !aiRunning}>
+                <div className="creator-ai-note">
+                  <span className="t-caption">{undo?.label ?? 'AI filled the card'}</span>
+                  <button type="button" className="btn btn-ghost btn-sm" onClick={undoAi}>Undo</button>
+                </div>
+              </SoftReveal>
               <p className="t-caption" style={{ marginTop: 8 }}>
                 Builds age 19+, body, psyche, lore/modern blocks as JSON, then ST description fields.
                 Portrait-scanned physicals are kept as-is. Press it again any time — it re-reads the
@@ -1020,6 +1261,16 @@ export function CharacterCreator() {
               </p>
             </div>
 
+            {/* display: contents — the lock wraps the fields without changing their layout. */}
+            <div
+              className={`creator-lock${aiRunning ? ' is-ai' : ''}${filled && !aiRunning ? ' is-filled' : ''}`}
+              inert={busy !== null}
+              onInput={() => {
+                touched.current = true;
+                if (undo) setUndo(null);
+                if (filled) setFilled(false);
+              }}
+            >
             <Field label="Name">
               <input
                 className="input"
@@ -1050,14 +1301,24 @@ export function CharacterCreator() {
               deleted behind the user's back) but it is shown read-only with a
               way out, so it can't quietly fight the note.
             */}
-            {card.scenario?.trim() && (
+            <SoftReveal show={!!card.scenario?.trim()}>
               <div className="creator-legacy-scenario">
                 <div className="field-label" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                   <span style={{ flex: 1 }}>Scenario (imported)</span>
                   <button
                     type="button"
                     className="btn btn-ghost btn-sm"
-                    onClick={() => setCard((c) => ({ ...c, scenario: '' }))}
+                    onClick={async () => {
+                      const ok = await confirm({
+                        title: 'Clear the imported scenario?',
+                        body: 'It is removed from the card when you save.',
+                        confirmLabel: 'Clear scenario',
+                        danger: true,
+                      });
+                      if (!ok) return;
+                      touched.current = true;
+                      setCard((c) => ({ ...c, scenario: '' }));
+                    }}
                   >
                     Clear
                   </button>
@@ -1068,7 +1329,7 @@ export function CharacterCreator() {
                   clear it if it conflicts with how you want to open a scene.
                 </p>
               </div>
-            )}
+            </SoftReveal>
             <Field label="First message">
               <textarea
                 className="textarea"
@@ -1088,13 +1349,13 @@ export function CharacterCreator() {
             <Field label="Tags (comma-separated)">
               <input
                 className="input"
-                value={(card.tags ?? []).join(', ')}
-                onChange={(e) =>
-                  setCard((c) => ({
-                    ...c,
-                    tags: e.target.value.split(',').map((t) => t.trim()).filter(Boolean),
-                  }))
-                }
+                value={tagsDraft ?? (card.tags ?? []).join(', ')}
+                onChange={(e) => {
+                  const text = e.target.value;
+                  setTagsDraft(text);
+                  setCard((c) => ({ ...c, tags: text.split(',').map((t) => t.trim()).filter(Boolean) }));
+                }}
+                onBlur={() => setTagsDraft(null)}
               />
             </Field>
             <Field label="System prompt">
@@ -1125,25 +1386,32 @@ export function CharacterCreator() {
                 className="textarea"
                 rows={14}
                 spellCheck={false}
-                value={JSON.stringify({ ...pack, setting }, null, 2)}
+                aria-invalid={jsonInvalid}
+                value={jsonDraft ?? JSON.stringify({ ...pack, setting }, null, 2)}
                 onChange={(e) => {
-                  try {
-                    const parsed = JSON.parse(e.target.value) as CharacterCreatorPack;
-                    if (parsed.physical) parsed.physical.age = Math.max(19, Number(parsed.physical.age) || 19);
-                    setPack(parsed);
-                    if (parsed.setting) setSetting(parsed.setting);
-                  } catch {
-                    /* allow mid-edit invalid JSON */
-                  }
+                  setJsonDraft(e.target.value);
+                  const parsed = parsePack(e.target.value);
+                  if (!parsed) return;
+                  setPack(parsed);
+                  if (parsed.setting) setSetting(parsed.setting);
                 }}
+                onBlur={() => { if (!jsonInvalid) setJsonDraft(null); }}
               />
+              <SoftReveal show={jsonInvalid}>
+                <p className="t-caption page-field-error" role="alert">
+                  Not valid JSON yet — the last valid version is kept until this parses.
+                </p>
+              </SoftReveal>
             </details>
+            </div>
           </div>
         </div>
       </div>
 
+      {pill}
+
       {/* Crop modal — full WYSIWYG editor (drag + zoom + edge-clamped pan) */}
-      {pendingCrop && (
+      <Presence>{pendingCrop && (
         <PortraitCropEditor
           file={pendingCrop.file}
           imageUrl={pendingCrop.url}
@@ -1156,12 +1424,22 @@ export function CharacterCreator() {
           title="Edit portrait"
           applyLabel="Apply portrait"
         />
-      )}
+      )}</Presence>
 
       {/* Vision confirm */}
-      {visionConfirm && (
-        <div className="creator-modal-backdrop" role="dialog" aria-label="Confirm image analysis">
-          <div className="creator-modal creator-modal-sm">
+      <Presence>{visionConfirm && (
+        <div
+          className="creator-modal-backdrop m-scrim"
+          onMouseDown={(e) => { if (e.target === e.currentTarget) setVisionConfirm(false); }}
+        >
+          <div
+            ref={smoothHeight}
+            className="creator-modal creator-modal-sm m-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Confirm image analysis"
+          >
+          <div ref={visionDialog}>
             <div style={{ display: 'flex', gap: 10, alignItems: 'flex-start' }}>
               <AlertTriangle size={22} style={{ color: 'var(--accent)', flexShrink: 0 }} />
               <div>
@@ -1218,8 +1496,9 @@ export function CharacterCreator() {
               </button>
             </div>
           </div>
+          </div>
         </div>
-      )}
+      )}</Presence>
     </div>
   );
 }
@@ -1302,7 +1581,7 @@ function PhotoGallery({
               aria-pressed={p.id === active}
               aria-label={p.id === active ? 'Current profile picture' : 'Use as profile picture'}
             >
-              <img src={p.url} alt={p.label ?? ''} loading="lazy" />
+              <img ref={fadeWhenLoaded} src={p.url} alt={p.label ?? ''} loading="lazy" />
               {p.id !== active && <span className="photo-thumb-action">Use as profile</span>}
             </button>
             {p.id === active && <span className="photo-thumb-badge">Profile</span>}

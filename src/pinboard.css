@@ -8,6 +8,9 @@
 .pinboard-empty { text-align: center; padding: 16px; color: var(--ink-muted); }
 .pinboard-empty > svg { margin: auto; }
 .pinboard-empty p { margin: 10px 0; }
+.pinboard-error { display: flex; align-items: center; gap: 8px; }
+.pinboard-error > span { flex: 1; min-width: 0; }
+.pinboard-error .icon-btn { width: 24px; height: 24px; min-width: 24px; padding: 0; flex: none; }
 .pinboard-error { position: absolute; bottom: 20px; left: 8px; right: 8px; margin: 0; padding: 8px; border: 1px solid var(--hairline-strong); border-radius: 8px; background: var(--surface-0); color: var(--ink); font-size: 12px; overflow-wrap: anywhere; }
 .pinboard .portrait-float-resize { border: 0; border-radius: 0; padding: 0; }
 .btn.pinboard-toggle { width: 34px; height: 34px; min-width: 34px; padding: 0; flex: none; border-radius: 50%; justify-content: center; }

@@ -50,7 +50,7 @@ export function NovelDocumentEditor({ chapter, busy, onSave, onDirtyChange }: {
     { name: 'Center', icon: AlignCenter, active: editor.isActive({ textAlign: 'center' }), run: () => editor.chain().focus().setTextAlign('center').run() },
     { name: 'Align right', icon: AlignRight, active: editor.isActive({ textAlign: 'right' }), run: () => editor.chain().focus().setTextAlign('right').run() },
   ];
-  return <div className="novel-doc-editor">
+  return <div className="novel-doc-editor" onKeyDown={event => { if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') { event.preventDefault(); if (!busy) void save(); } }}>
     <div className="novel-doc-toolbar" role="toolbar" aria-label="Document formatting">
       {tools.map(tool => <button key={tool.name} type="button" title={tool.name} aria-label={tool.name} aria-pressed={tool.active} onClick={tool.run}><tool.icon size={16}/></button>)}
       <span className="novel-doc-toolbar-divider"/>

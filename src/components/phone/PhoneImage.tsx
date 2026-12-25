@@ -2,7 +2,7 @@
  * One photo on the phone, wherever it appears: a picture when there is a file,
  * otherwise its words on a card tinted by the light and colours they describe.
  */
-import type { CSSProperties } from 'react';
+import { useState, type CSSProperties } from 'react';
 import { photoLine } from '@shared/phone';
 import { imageUrl } from './context';
 
@@ -40,7 +40,19 @@ export function PhoneImage({ imageId, text, size = 'card', className = '' }: {
   size?: 'tile' | 'card' | 'full';
   className?: string;
 }) {
-  if (imageId) return <img className={className} src={imageUrl(imageId)} alt={text} />;
+  if (imageId) return <Picture key={imageId} imageId={imageId} text={text} size={size} className={className} />;
+  return <Words text={text} size={size} className={className} />;
+}
+
+/** Fades in when it has arrived. A file that cannot be read becomes its words. */
+function Picture({ imageId, text, size, className }: { imageId: string; text: string; size: 'tile' | 'card' | 'full'; className: string }) {
+  const [state, setState] = useState<'loading' | 'ready' | 'failed'>('loading');
+  if (state === 'failed') return <Words text={text || 'This photo could not be loaded.'} size={size} className={className} />;
+  return <img className={`${className} ph-img${state === 'loading' ? ' is-loading' : ''}`.trim()} src={imageUrl(imageId)} alt={text}
+    onLoad={() => setState('ready')} onError={() => setState('failed')} />;
+}
+
+function Words({ text, size, className }: { text: string; size: 'tile' | 'card' | 'full'; className: string }) {
   const [a, b, c] = photoTones(text);
   const lead = photoLine(text, size === 'tile' ? 90 : 400);
   const rest = size === 'tile' || !text.trim().startsWith(lead) ? '' : text.trim().slice(lead.length).trim();

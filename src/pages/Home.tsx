@@ -8,7 +8,10 @@ import { useApp } from '../store';
 import { Avatar } from '../components/Avatar';
 import { GroupMemberStrip } from '../components/GroupMemberStrip';
 import { useConfirm } from '../components/ConfirmDialog';
-import { PageLoader } from '../components/GlobeLoader';
+import { GlobeLoader, PageLoader } from '../components/GlobeLoader';
+import { SoftReveal } from '../components/SoftReveal';
+import { Presence } from '../components/motion/Presence';
+import { AsyncButton, fadeWhenLoaded, StatusPill, useStatus } from '../components/pageKit';
 
 export function Home() {
   const nav = useNavigate();
@@ -19,6 +22,12 @@ export function Home() {
   const [chats, setChats] = useState<ChatMeta[]>(() => useApp.getState().chats);
   const [dragOver, setDragOver] = useState(false);
   const [error, setError] = useState('');
+  const [loadError, setLoadError] = useState('');
+  const [importing, setImporting] = useState<{ done: number; total: number } | null>(null);
+  const [opening, setOpening] = useState<string | null>(null);
+  const [removing, setRemoving] = useState<string | null>(null);
+  const openingRef = useRef(false);
+  const toast = useStatus();
   const [ready, setReady] = useState(() => useApp.getState().loaded);
   const [selecting, setSelecting] = useState(false);
   const [selected, setSelected] = useState<string[]>([]);
@@ -34,55 +43,82 @@ export function Home() {
       setChats(hs);
       // Keep global store current so chat group "+" sees new cards immediately
       useApp.setState({ characters: cs, groups: gs, chats: hs });
+      setLoadError('');
     } catch (err: any) {
-      setError(err.message);
+      setLoadError(err?.message ?? 'Could not load your library.');
     } finally {
       setReady(true);
     }
   }, []);
   useEffect(() => { reload(); }, [reload]);
+  useEffect(() => () => { if (cardClickTimer.current) clearTimeout(cardClickTimer.current); }, []);
 
   const selectedCards = useMemo(
     () => selected.map((id) => characters.find((c) => c.id === id)).filter(Boolean) as CharacterCard[],
     [selected, characters],
   );
 
-  async function importFiles(files: FileList | File[]) {
+  async function importFiles(files: File[]) {
     setError('');
-    for (const file of Array.from(files)) {
+    const failed: string[] = [];
+    let done = 0;
+    for (const file of files) {
+      setImporting({ done, total: files.length });
       try {
         if (/\.(png|json)$/i.test(file.name)) {
           await api.importCharacter(file.name, await fileToBase64(file));
         } else {
-          setError(`${file.name}: only .png and .json character cards are accepted here.`);
+          failed.push(`${file.name}: only .png and .json character cards are accepted here.`);
         }
       } catch (err: any) {
-        setError(`${file.name}: ${err.message}`);
+        failed.push(`${file.name}: ${err.message}`);
       }
+      done++;
     }
     await reload();
-    await refreshCharacters();
+    await refreshCharacters().catch(() => {});
+    setImporting(null);
+    setError(failed.join('\n'));
+    const ok = files.length - failed.length;
+    if (ok > 0) toast.flash(`Imported ${ok} ${ok === 1 ? 'card' : 'cards'}`);
   }
 
-  async function startSolo(c: CharacterCard) {
-    const chat = await api.createChat({ characterId: c.id, title: c.name });
-    nav(`/chat/${chat.id}`);
+  /** One navigation at a time; the pressed item shows it at once. */
+  async function open(key: string, job: () => Promise<string>) {
+    if (openingRef.current) return;
+    openingRef.current = true;
+    setOpening(key);
+    try {
+      nav(`/chat/${await job()}`);
+    } catch (err: any) {
+      setError(err?.message ?? 'Could not open that chat.');
+    } finally {
+      openingRef.current = false;
+      setOpening(null);
+    }
+  }
+
+  function startSolo(c: CharacterCard) {
+    return open(c.id, async () => (await api.createChat({ characterId: c.id, title: c.name })).id);
   }
 
   async function createGroup() {
     if (selected.length < 2) return;
     const names = characters.filter((c) => selected.includes(c.id)).map((c) => c.name);
-    const group = await api.createGroup({ name: names.slice(0, 3).join(' · '), members: selected, turnMode: 'director' });
-    const chat = await api.createChat({ groupId: group.id, title: group.name });
-    setSelecting(false);
-    setSelected([]);
-    nav(`/chat/${chat.id}`);
+    try {
+      const group = await api.createGroup({ name: names.slice(0, 3).join(' · '), members: selected, turnMode: 'director' });
+      const chat = await api.createChat({ groupId: group.id, title: group.name });
+      setSelecting(false);
+      setSelected([]);
+      nav(`/chat/${chat.id}`);
+    } catch (err: any) {
+      setError(err?.message ?? 'Could not form that group.');
+    }
   }
 
-  async function openGroup(g: Group) {
-    const existing = chats.find((c) => c.groupId === g.id);
-    const chat = existing ?? (await api.createChat({ groupId: g.id, title: g.name }));
-    nav(`/chat/${chat.id}`);
+  function openGroup(g: Group) {
+    return open(g.id, async () => (chats.find((c) => c.groupId === g.id)
+      ?? (await api.createChat({ groupId: g.id, title: g.name }))).id);
   }
 
   function toggleMember(c: CharacterCard) {
@@ -118,15 +154,18 @@ export function Home() {
       onDrop={(e) => {
         e.preventDefault();
         setDragOver(false);
-        if (e.dataTransfer.files.length) importFiles(e.dataTransfer.files);
+        if (e.dataTransfer.files.length) void importFiles(Array.from(e.dataTransfer.files));
       }}
     >
       {/* Fixed overlay — does not push layout when dragging */}
-      {dragOver && (
-        <div className="drop-overlay">
-          <span className="t-heading" style={{ color: 'var(--accent)' }}>Drop to import cards</span>
-        </div>
-      )}
+      <Presence>
+        {dragOver && (
+          <div className="drop-overlay m-fade">
+            <span className="t-heading" style={{ color: 'var(--accent)' }}>Drop to import cards</span>
+          </div>
+        )}
+      </Presence>
+      <StatusPill text={toast.text} error={toast.error} onDismiss={toast.clear} />
 
       <div style={{ maxWidth: 1128, margin: '0 auto' }}>
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 26, gap: 18, flexWrap: 'wrap' }}>
@@ -147,38 +186,66 @@ export function Home() {
               style={{ width: 160 }}
             />
             {selecting ? (
-              <>
+              <div key="selecting" className="btn-row m-fade">
                 <button className="btn btn-ghost" onClick={() => { setSelecting(false); setSelected([]); }}>
                   Cancel
                 </button>
-              </>
+              </div>
             ) : (
-              <>
-                <button className="btn btn-secondary" onClick={() => setSelecting(true)} disabled={characters.length < 2}>
+              <div key="browsing" className="btn-row m-fade">
+                <button
+                  className="btn btn-secondary"
+                  onClick={() => setSelecting(true)}
+                  disabled={characters.length < 2}
+                  title={characters.length < 2 ? 'A group needs at least two characters' : undefined}
+                >
                   New Group
                 </button>
                 <button className="btn btn-secondary" onClick={() => nav('/creator')}>
                   Character Creator
                 </button>
-                <label className="btn btn-primary" style={{ cursor: 'pointer' }}>
-                  Import Cards
+                <label className="btn btn-primary" style={{ cursor: 'pointer' }} aria-busy={!!importing}>
+                  <span className="m-stack">
+                    <span data-off={importing ? '' : undefined}>Import Cards</span>
+                    <span data-off={importing ? undefined : ''}>
+                      {importing && <GlobeLoader size={13} />}
+                      {importing ? `${importing.done + 1} of ${importing.total}` : ''}
+                    </span>
+                  </span>
                   <input
                     type="file"
                     multiple
                     accept=".png,.json"
                     style={{ display: 'none' }}
-                    onChange={(e) => e.target.files && importFiles(e.target.files)}
+                    disabled={!!importing}
+                    onChange={(e) => {
+                      // Copy before clearing: the FileList empties with the input.
+                      const files = Array.from(e.target.files ?? []);
+                      e.target.value = '';
+                      if (files.length) void importFiles(files);
+                    }}
                   />
                 </label>
-              </>
+              </div>
             )}
           </div>
         </div>
 
-        {error && <p style={{ color: 'var(--danger)', marginBottom: 18 }}>{error}</p>}
+        <SoftReveal show={!!error}>
+          <div className="page-error" role="alert">
+            <p>{error}</p>
+            <button type="button" className="btn btn-ghost btn-sm" onClick={() => setError('')}>Dismiss</button>
+          </div>
+        </SoftReveal>
+        <SoftReveal show={!!loadError && characters.length > 0}>
+          <div className="page-error" role="alert">
+            <p>{loadError}</p>
+            <AsyncButton className="btn btn-secondary btn-sm" busyLabel="Retrying…" onClick={reload}>Retry</AsyncButton>
+          </div>
+        </SoftReveal>
 
         {/* ST-style group builder: member portraits + trailing + */}
-        {selecting && (
+        <SoftReveal show={selecting}>
           <div className="group-builder-bar">
             <div style={{ minWidth: 0, flex: 1 }}>
               <p className="field-label" style={{ marginBottom: 8 }}>Group cast</p>
@@ -199,19 +266,19 @@ export function Home() {
                   ? `Need ${2 - selected.length} more`
                   : `${selected.length} members ready`}
               </span>
-              <button
-                type="button"
+              <AsyncButton
                 className="btn btn-primary btn-sm"
                 disabled={selected.length < 2}
-                onClick={() => void createGroup()}
+                busyLabel="Forming…"
+                onClick={createGroup}
               >
                 Form Group
-              </button>
+              </AsyncButton>
             </div>
           </div>
-        )}
+        </SoftReveal>
 
-        {groups.length > 0 && !selecting && (
+        <SoftReveal show={groups.length > 0 && !selecting}>
           <section style={{ marginBottom: 35 }}>
             <h2 className="t-section" style={{ marginBottom: 12 }}>Groups</h2>
             <div className="group-shelf">
@@ -224,8 +291,9 @@ export function Home() {
                   // invalid and swallows the inner click.
                   <div key={g.id} className="group-card-wrap">
                   <button
-                    className="panel panel-clickable"
-                    onClick={() => openGroup(g)}
+                    className={`panel panel-clickable${opening === g.id ? ' is-opening' : ''}`}
+                    aria-busy={opening === g.id}
+                    onClick={() => void openGroup(g)}
                     style={{
                       display: 'flex',
                       alignItems: 'center',
@@ -294,27 +362,29 @@ export function Home() {
               })}
             </div>
           </section>
-        )}
+        </SoftReveal>
 
         <section>
-          {selecting && (
+          <SoftReveal show={selecting}>
             <p className="t-caption" style={{ marginBottom: 12 }}>
               Click a card to add or remove — same as ST&apos;s + on the character list. Or use the + on the cast strip above.
             </p>
-          )}
+          </SoftReveal>
           <div className="char-shelf">
             {filtered.map((c) => {
               const isSel = selected.includes(c.id);
               return (
                 <div
                   key={c.id}
-                  className={`char-card${selecting && isSel ? ' is-selected' : ''}`}
+                  className={`char-card${selecting && isSel ? ' is-selected' : ''}${opening === c.id ? ' is-opening' : ''}${removing === c.id ? ' is-removing' : ''}`}
+                  aria-busy={opening === c.id || removing === c.id}
                   onClick={() => {
                     if (selecting) {
                       toggleMember(c);
                       return;
                     }
                     if (cardClickTimer.current) clearTimeout(cardClickTimer.current);
+                    if (!openingRef.current) setOpening(c.id);
                     cardClickTimer.current = setTimeout(() => {
                       cardClickTimer.current = null;
                       void startSolo(c);
@@ -327,6 +397,7 @@ export function Home() {
                       cardClickTimer.current = null;
                     }
                     if (selecting) return;
+                    if (!openingRef.current) setOpening(null);
                     useApp.getState().openPortrait({
                       src: c.avatar || undefined,
                       name: c.name,
@@ -339,14 +410,15 @@ export function Home() {
                   title={selecting ? undefined : 'Click to chat · double-click portrait to float'}
                 >
                   {c.avatar ? (
-                    <img className="char-card-img" src={c.avatar} alt={c.name} draggable={false} />
+                    <img ref={fadeWhenLoaded} className="char-card-img" src={c.avatar} alt={c.name} draggable={false} />
                   ) : (
                     <div style={{ height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
                       <span className="t-display-md t-faint">{c.name.slice(0, 1)}</span>
                     </div>
                   )}
+                  {opening === c.id && <span className="char-card-wait"><GlobeLoader size={28} title="Opening chat" /></span>}
                   {selecting && (
-                    <span className="char-card-add-badge" aria-hidden>
+                    <span className="char-card-add-badge m-fade" aria-hidden>
                       {isSel ? <Check size={14} strokeWidth={2.5} /> : <Plus size={14} strokeWidth={2.5} />}
                     </span>
                   )}
@@ -380,12 +452,15 @@ export function Home() {
                             danger: true,
                           });
                           if (!ok) return;
+                          setRemoving(c.id);
                           try {
                             await api.deleteCharacter(c.id);
                             await reload();
                             await refreshCharacters();
                           } catch (err: any) {
                             setError(err.message ?? 'Delete failed');
+                          } finally {
+                            setRemoving(null);
                           }
                         }}
                       >
@@ -397,7 +472,17 @@ export function Home() {
               );
             })}
           </div>
-          {!characters.length && (
+          {!!characters.length && !filtered.length && (
+            <p className="t-caption m-fade">No characters match “{search}”.</p>
+          )}
+          {!characters.length && !!loadError && (
+            <div className="dropzone m-fade" role="alert" style={{ padding: 62, textAlign: 'center', marginTop: 18 }}>
+              <p className="t-heading" style={{ marginBottom: 8 }}>Your library did not load</p>
+              <p className="t-caption" style={{ marginBottom: 14 }}>{loadError}</p>
+              <AsyncButton className="btn btn-secondary btn-sm" busyLabel="Retrying…" onClick={reload}>Retry</AsyncButton>
+            </div>
+          )}
+          {!characters.length && !loadError && (
             <div className="dropzone" style={{ padding: 62, textAlign: 'center', marginTop: 18 }}>
               <p className="t-heading" style={{ marginBottom: 8 }}>An Empty Stage</p>
               <p className="t-caption">

@@ -9,15 +9,24 @@
  * chose.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { Skill, SkillMode } from '@shared/skills/types';
+import type { Skill, SkillMode, SkillsSettings } from '@shared/skills/types';
 import { MAX_SKILL_SHARE } from '@shared/skills/types';
 import { Range } from '../components/Range';
 import { api, streamSkillDraft, type SkillDraft } from '../api';
 import { useApp } from '../store';
 import { useConfirm } from '../components/ConfirmDialog';
 import { GlobeLoader, PageLoader } from '../components/GlobeLoader';
+import { SoftReveal } from '../components/SoftReveal';
+import { AiGlyph } from '../components/motion/AiGlyph';
+import { Presence } from '../components/motion/Presence';
+import { AsyncButton, StatusPill, useModal, useStatus } from '../components/pageKit';
+import { useMergedSave } from '../lib/useMergedSave';
 
 type Draft = Partial<Skill> & { keywordsText?: string; tagsText?: string };
+type SkillSettings = SkillsSettings;
+
+/** Unsaved editor work, set aside while you are on another page. Memory only. */
+let setAside: null | { id: string | null; draft: Draft; baseline: string } = null;
 
 export function SkillsPage() {
   const { settings, saveSettings } = useApp();
@@ -26,30 +35,56 @@ export function SkillsPage() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [query, setQuery] = useState('');
-  const [status, setStatus] = useState('');
+  const toast = useStatus();
+  const flash = toast.flash;
+  const [loadError, setLoadError] = useState('');
+  const [removing, setRemoving] = useState<string | null>(null);
+  /** The draft as last opened or saved; anything else is unsaved work. */
+  const baseline = useRef('');
+  /** One per opened document, so a late save never lands on another one. */
+  const [session, setSession] = useState(0);
+  const sessionRef = useRef(0);
+  /** Settings changes shown at once, written once the hand stops. */
+  const [pending, setPending] = useState<Partial<SkillSettings>>({});
+  const [maxText, setMaxText] = useState<string | null>(null);
   const [rosterTokens, setRosterTokens] = useState(0);
   const [authoring, setAuthoring] = useState(false);
   const [ready, setReady] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
 
-  const cfg = settings?.skills;
+  const cfg = settings ? { ...settings.skills, ...pending } as SkillSettings : undefined;
+
+  const writeSettings = useMergedSave<Partial<SkillSettings>>(async (patch) => {
+    try {
+      // Built when it is sent, so a queued save never carries stale fields.
+      await saveSettings((s) => ({ skills: { ...s.skills, ...patch } as SkillSettings }));
+    } catch (err: any) {
+      toast.fail(`Could not save that setting: ${err?.message ?? 'unknown error'}`);
+    }
+    setPending((now) => Object.fromEntries(
+      Object.entries(now).filter(([k, v]) => patch[k as keyof SkillSettings] !== v),
+    ) as Partial<SkillSettings>);
+  });
+  const setSkillsConfig = (patch: Partial<SkillSettings>) => {
+    setPending((now) => ({ ...now, ...patch }));
+    writeSettings(patch);
+  };
 
   const refresh = useCallback(async () => {
     try {
       const [list, roster] = await Promise.all([api.listSkills(), api.skillRoster()]);
       setSkills(list);
       setRosterTokens(roster.tokens);
+      setLoadError('');
+    } catch (err: any) {
+      setLoadError(err?.message ?? 'Could not load your skills.');
+      throw err;
     } finally {
       setReady(true);
     }
   }, []);
 
-  useEffect(() => { void refresh().catch(console.error); }, [refresh]);
-
-  const flash = (msg: string) => {
-    setStatus(msg);
-    setTimeout(() => setStatus(''), 1600);
-  };
+  useEffect(() => { void refresh().catch(() => {}); }, [refresh]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -66,17 +101,61 @@ export function SkillsPage() {
     [skills],
   );
 
-  function openEditor(skill: Skill | null) {
+  const unsaved = () => !!draft && JSON.stringify(draft) !== baseline.current;
+
+  const latest = useRef({ id: selectedId, draft });
+  latest.current = { id: selectedId, draft };
+  useEffect(() => {
+    if (setAside) {
+      const work = setAside;
+      setAside = null;
+      latest.current = { id: work.id, draft: work.draft };
+      setSession(++sessionRef.current);
+      baseline.current = work.baseline;
+      setSelectedId(work.id);
+      setDraft(work.draft);
+      flash('Your unsaved changes are still here');
+    }
+    return () => {
+      const { id, draft: now } = latest.current;
+      if (now && JSON.stringify(now) !== baseline.current) setAside = { id, draft: now, baseline: baseline.current };
+    };
+  }, []);
+
+  async function mayDiscard() {
+    if (!unsaved()) return true;
+    return confirm({
+      title: 'Discard unsaved changes?',
+      body: 'This skill has edits that are not saved yet.',
+      confirmLabel: 'Discard',
+      cancelLabel: 'Keep editing',
+      danger: true,
+    });
+  }
+
+  /** `saved: false` marks a draft that exists only here (AI written). */
+  function show(id: string | null, next: Draft | null, saved = true) {
+    setSession(++sessionRef.current);
+    baseline.current = saved ? JSON.stringify(next) : '';
+    setSelectedId(id);
+    setDraft(next);
+  }
+
+  async function openEditor(skill: Skill | null) {
+    if (skill && skill.id === selectedId) return;
+    if (!(await mayDiscard())) return;
     if (!skill) {
-      setSelectedId(null);
-      setDraft({
+      show(null, {
         name: '', description: '', body: '', mode: 'auto', priority: 50,
         stickyTurns: 2, enabled: true, keywordsText: '', tagsText: '',
       });
       return;
     }
-    setSelectedId(skill.id);
-    setDraft({ ...skill, keywordsText: skill.keywords.join(', '), tagsText: skill.tags.join(', ') });
+    show(skill.id, asDraft(skill));
+  }
+
+  async function closeEditor() {
+    if (await mayDiscard()) show(null, null);
   }
 
   async function saveDraft() {
@@ -94,20 +173,42 @@ export function SkillsPage() {
     delete (payload as Draft).keywordsText;
     delete (payload as Draft).tagsText;
 
-    const saved = selectedId
-      ? await api.updateSkill(selectedId, payload)
-      : await api.createSkill(payload);
-    await refresh();
-    setSelectedId(saved.id);
-    setDraft({ ...saved, keywordsText: saved.keywords.join(', '), tagsText: saved.tags.join(', ') });
-    flash('Saved');
+    const opened = sessionRef.current;
+    const sent = draft;
+    try {
+      const saved = selectedId
+        ? await api.updateSkill(selectedId, payload)
+        : await api.createSkill(payload);
+      if (sessionRef.current === opened) {
+        const next = asDraft(saved);
+        baseline.current = JSON.stringify(next);
+        setSelectedId(saved.id);
+        // Keep anything typed while the request was out.
+        setDraft((now) => (now === sent ? next : now));
+      }
+      flash('Saved');
+      await refresh().catch(() => {});
+    } catch (err: any) {
+      toast.fail(`Could not save: ${err?.message ?? 'unknown error'}`);
+    }
   }
 
   async function patchSkill(skill: Skill, patch: Partial<Skill>) {
-    const saved = await api.updateSkill(skill.id, { ...skill, ...patch });
-    setSkills((list) => list.map((s) => (s.id === saved.id ? saved : s)));
-    if (selectedId === saved.id) {
-      setDraft({ ...saved, keywordsText: saved.keywords.join(', '), tagsText: saved.tags.join(', ') });
+    const opened = sessionRef.current;
+    const isOpen = selectedId === skill.id;
+    setSkills((list) => list.map((s) => (s.id === skill.id ? { ...s, ...patch } : s)));
+    try {
+      const saved = await api.updateSkill(skill.id, { ...skill, ...patch });
+      setSkills((list) => list.map((s) => (s.id === saved.id ? saved : s)));
+      if (isOpen && sessionRef.current === opened) {
+        // Only the switched field moves into the open editor; typing stays.
+        baseline.current = baseline.current && JSON.stringify({ ...JSON.parse(baseline.current), ...patch });
+        setDraft((now) => now && { ...now, ...patch });
+      }
+    } catch (err: any) {
+      setSkills((list) => list.map((s) => (s.id === skill.id ? skill : s)));
+      toast.fail(`Could not change “${skill.name}”: ${err?.message ?? 'unknown error'}`);
+      return;
     }
     void api.skillRoster().then((r) => setRosterTokens(r.tokens)).catch(() => {});
   }
@@ -120,34 +221,45 @@ export function SkillsPage() {
       danger: true,
     });
     if (!ok) return;
-    await api.deleteSkill(skill.id);
-    if (selectedId === skill.id) { setSelectedId(null); setDraft(null); }
-    await refresh();
-    flash('Deleted');
+    setRemoving(skill.id);
+    try {
+      await api.deleteSkill(skill.id);
+      if (selectedId === skill.id) show(null, null);
+      await refresh().catch(() => {});
+      flash('Deleted');
+    } catch (err: any) {
+      toast.fail(`Could not delete: ${err?.message ?? 'unknown error'}`);
+    } finally {
+      setRemoving(null);
+    }
   }
 
   async function onFile(file: File) {
-    const text = await file.text();
     try {
+      const text = await file.text();
       const skill = file.name.endsWith('.json')
         ? await api.importSkill({ filename: file.name, json: JSON.parse(text) })
         : await api.importSkill({ filename: file.name, text });
       await refresh();
-      openEditor(skill);
+      await openEditor(skill);
       flash(`Imported ${skill.name}`);
     } catch (err: any) {
-      flash(err?.message ?? 'Import failed.');
+      toast.fail(err?.message ?? 'Import failed.');
     }
   }
 
   async function exportSkill(skill: Skill) {
-    const { filename, text } = await api.exportSkill(skill.id);
-    const url = URL.createObjectURL(new Blob([text], { type: 'text/markdown' }));
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = filename;
-    a.click();
-    URL.revokeObjectURL(url);
+    try {
+      const { filename, text } = await api.exportSkill(skill.id);
+      const url = URL.createObjectURL(new Blob([text], { type: 'text/markdown' }));
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (err: any) {
+      toast.fail(`Could not export: ${err?.message ?? 'unknown error'}`);
+    }
   }
 
   if (!settings || !ready) return <PageLoader label="Opening skills…" />;
@@ -179,7 +291,7 @@ export function SkillsPage() {
         <div className="skills-settings-row">
           <Switch
             checked={cfg?.enabled !== false}
-            onChange={(v) => void saveSettings({ skills: { ...cfg!, enabled: v } })}
+            onChange={(v) => setSkillsConfig({ enabled: v })}
             label="Skills enabled"
           />
           <label className="skills-field">
@@ -187,7 +299,7 @@ export function SkillsPage() {
             <select
               className="input"
               value={cfg?.selection ?? 'auto'}
-              onChange={(e) => void saveSettings({ skills: { ...cfg!, selection: e.target.value as any } })}
+              onChange={(e) => setSkillsConfig({ selection: e.target.value as any })}
             >
               <option value="auto">Automatic — the story decides</option>
               <option value="manual">Manual — only what I pin</option>
@@ -198,8 +310,13 @@ export function SkillsPage() {
             <span className="field-label">Max at once</span>
             <input
               className="input" type="number" min={1} max={8}
-              value={cfg?.maxActive ?? 3}
-              onChange={(e) => void saveSettings({ skills: { ...cfg!, maxActive: Number(e.target.value) } })}
+              value={maxText ?? cfg?.maxActive ?? 3}
+              onChange={(e) => {
+                setMaxText(e.target.value);
+                const n = Number(e.target.value);
+                if (Number.isInteger(n) && n >= 1 && n <= 8) setSkillsConfig({ maxActive: n });
+              }}
+              onBlur={() => setMaxText(null)}
             />
           </label>
           <label className="skills-field">
@@ -209,7 +326,7 @@ export function SkillsPage() {
             <Range
               min={5} max={Math.round(MAX_SKILL_SHARE * 100)} step={1}
               value={Math.round((cfg?.shareOfContext ?? 0.25) * 100)}
-              onChange={(e) => void saveSettings({ skills: { ...cfg!, shareOfContext: Number(e.target.value) / 100 } })}
+              onChange={(e) => setSkillsConfig({ shareOfContext: Number(e.target.value) / 100 })}
             />
           </label>
         </div>
@@ -222,12 +339,12 @@ export function SkillsPage() {
         <div className="skills-settings-row" style={{ marginTop: 12 }}>
           <Switch
             checked={cfg?.inlineSelector !== false}
-            onChange={(v) => void saveSettings({ skills: { ...cfg!, inlineSelector: v } })}
+            onChange={(v) => setSkillsConfig({ inlineSelector: v })}
             label="Ride the reply (no extra API call)"
           />
           <Switch
             checked={cfg?.scoutFallback !== false}
-            onChange={(v) => void saveSettings({ skills: { ...cfg!, scoutFallback: v } })}
+            onChange={(v) => setSkillsConfig({ scoutFallback: v })}
             label="Fallback check when a model ignores it"
           />
         </div>
@@ -238,10 +355,9 @@ export function SkillsPage() {
           className="input skills-search" placeholder="Search skills…"
           value={query} onChange={(e) => setQuery(e.target.value)}
         />
-        <button className="btn btn-primary btn-sm" onClick={() => openEditor(null)}>New skill</button>
+        <button className="btn btn-primary btn-sm" onClick={() => void openEditor(null)}>New skill</button>
         <button className="btn btn-secondary btn-sm" onClick={() => fileRef.current?.click()}>Import file</button>
-        <button className="btn btn-secondary btn-sm" onClick={() => setAuthoring(true)}>Write one with AI</button>
-        {status && <span className="t-caption" style={{ color: 'var(--accent)', alignSelf: 'center' }}>{status}</span>}
+        <button className="btn btn-secondary btn-sm" onClick={async () => { if (await mayDiscard()) setAuthoring(true); }}><AiGlyph size={14} /> Write one with AI</button>
         <input
           ref={fileRef} type="file" accept=".md,.txt,.json" style={{ display: 'none' }}
           onChange={(e) => {
@@ -254,7 +370,16 @@ export function SkillsPage() {
 
       <div className="skills-body">
         <div className="skills-list">
-          {!filtered.length && (
+          {!!loadError && (
+            <div className="panel skills-empty m-fade" role="alert">
+              <p className="t-body">Your skills did not load.</p>
+              <p className="t-caption t-faint">{loadError}</p>
+              <AsyncButton className="btn btn-secondary btn-sm" busyLabel="Retrying…" onClick={() => refresh().catch(() => {})}>
+                Retry
+              </AsyncButton>
+            </div>
+          )}
+          {!filtered.length && !loadError && (
             <div className="panel skills-empty">
               <p className="t-body">
                 {skills.length ? 'Nothing matches that search.' : 'No skills yet.'}
@@ -269,7 +394,8 @@ export function SkillsPage() {
           {filtered.map((skill) => (
             <article
               key={skill.id}
-              className={`panel skill-card${selectedId === skill.id ? ' is-open' : ''}${skill.enabled ? '' : ' is-off'}`}
+              className={`panel skill-card${selectedId === skill.id ? ' is-open' : ''}${skill.enabled ? '' : ' is-off'}${removing === skill.id ? ' is-removing' : ''}`}
+              aria-busy={removing === skill.id}
             >
               <div className="skill-card-head">
                 <Switch
@@ -277,7 +403,7 @@ export function SkillsPage() {
                   onChange={(v) => void patchSkill(skill, { enabled: v })}
                   label=""
                 />
-                <button className="skill-card-title" onClick={() => openEditor(skill)}>
+                <button className="skill-card-title" onClick={() => void openEditor(skill)}>
                   <span className="t-body-lg">{skill.name}</span>
                   <span className="t-caption t-faint">{skill.description || 'No summary — the router is flying blind.'}</span>
                 </button>
@@ -287,19 +413,20 @@ export function SkillsPage() {
                 <ModePicker value={skill.mode} onChange={(mode) => void patchSkill(skill, { mode })} />
                 {skill.tags.map((t) => <span key={t} className="chip skill-tag">{t}</span>)}
                 <span className="skills-spacer" />
-                <button className="btn btn-ghost btn-sm" onClick={() => openEditor(skill)}>Edit</button>
-                <button className="btn btn-ghost btn-sm" onClick={() => void exportSkill(skill)}>Export</button>
+                <button className="btn btn-ghost btn-sm" onClick={() => void openEditor(skill)}>Edit</button>
+                <AsyncButton className="btn btn-ghost btn-sm" busyLabel="Export" onClick={() => exportSkill(skill)}>Export</AsyncButton>
                 <button className="btn btn-ghost btn-sm btn-danger" onClick={() => void removeSkill(skill)}>Delete</button>
               </div>
             </article>
           ))}
         </div>
 
-        {draft && (
+        <Presence>{draft && (
           <aside className="panel skill-editor">
+            <div key={session} className="m-fade">
             <div className="skill-editor-head">
               <h2 className="t-body-lg">{selectedId ? 'Edit skill' : 'New skill'}</h2>
-              <button className="btn btn-ghost btn-sm" onClick={() => { setDraft(null); setSelectedId(null); }}>Close</button>
+              <button className="btn btn-ghost btn-sm" onClick={() => void closeEditor()}>Close</button>
             </div>
 
             <label className="field-label">Name</label>
@@ -378,26 +505,28 @@ export function SkillsPage() {
             </p>
 
             <div style={{ display: 'flex', gap: 8, marginTop: 12 }}>
-              <button className="btn btn-primary btn-sm" onClick={() => void saveDraft()}>Save</button>
-              <button className="btn btn-secondary btn-sm" onClick={() => { setDraft(null); setSelectedId(null); }}>Cancel</button>
+              <AsyncButton className="btn btn-primary btn-sm" busyLabel="Saving…" onClick={saveDraft}>Save</AsyncButton>
+              <button className="btn btn-secondary btn-sm" onClick={() => void closeEditor()}>Cancel</button>
+            </div>
             </div>
           </aside>
-        )}
+        )}</Presence>
       </div>
 
-      {authoring && (
+      <Presence>{authoring && (
         <SkillAuthor
           onClose={() => setAuthoring(false)}
           onDraft={(d) => {
+            // Unsaved edits were settled before this window opened.
             setAuthoring(false);
-            setSelectedId(null);
-            setDraft({
+            show(null, {
               ...d, enabled: true, mode: 'auto', priority: 50, stickyTurns: 2,
               keywordsText: d.keywords.join(', '), tagsText: d.tags.join(', '),
-            });
+            }, false);
           }}
         />
-      )}
+      )}</Presence>
+      <StatusPill text={toast.text} error={toast.error} onDismiss={toast.clear} />
     </div>
   );
 }
@@ -412,6 +541,8 @@ function SkillAuthor({ onClose, onDraft }: { onClose: () => void; onDraft: (d: S
   const [error, setError] = useState('');
   const cancelRef = useRef<(() => void) | null>(null);
   const preRef = useRef<HTMLPreElement>(null);
+  // Escape never throws away a document that is being written.
+  const dialog = useModal(() => { if (!busy) onClose(); });
 
   useEffect(() => () => cancelRef.current?.(), []);
   useEffect(() => {
@@ -431,9 +562,9 @@ function SkillAuthor({ onClose, onDraft }: { onClose: () => void; onDraft: (d: S
   }
 
   return (
-    <div className="skill-modal-root" role="dialog" aria-modal="true">
-      <div className="skill-modal-backdrop" onClick={() => !busy && onClose()} />
-      <div className="panel skill-modal">
+    <div className="skill-modal-root">
+      <div className="skill-modal-backdrop m-scrim" onClick={() => !busy && onClose()} />
+      <div ref={dialog} className="panel skill-modal m-dialog" role="dialog" aria-modal="true" aria-label="Write a skill">
         <div className="skill-editor-head">
           <h2 className="t-body-lg">Write a skill</h2>
           <button className="btn btn-ghost btn-sm" onClick={() => { cancelRef.current?.(); onClose(); }}>Close</button>
@@ -461,7 +592,10 @@ function SkillAuthor({ onClose, onDraft }: { onClose: () => void; onDraft: (d: S
             <option value="deep">Deep</option>
           </select>
           <button className="btn btn-primary btn-sm" disabled={busy} onClick={start}>
-            {busy ? <><GlobeLoader size={13} /> Writing…</> : 'Generate'}
+            <span className="m-stack">
+              <span data-off={busy ? '' : undefined}><AiGlyph size={14} /> Generate</span>
+              <span data-off={busy ? undefined : ''}>{busy && <GlobeLoader size={13} />} Writing…</span>
+            </span>
           </button>
           {busy && (
             <button className="btn btn-ghost btn-sm" onClick={() => { cancelRef.current?.(); setBusy(false); }}>
@@ -470,8 +604,12 @@ function SkillAuthor({ onClose, onDraft }: { onClose: () => void; onDraft: (d: S
           )}
         </div>
 
-        {error && <p className="t-caption" style={{ color: 'var(--danger, #e5484d)', marginTop: 10 }}>{error}</p>}
-        {text && <pre ref={preRef} className="skill-stream">{text}</pre>}
+        <SoftReveal show={!!error}>
+          <p className="t-caption page-field-error" role="alert">{error}</p>
+        </SoftReveal>
+        <SoftReveal show={busy || !!text}>
+          <pre ref={preRef} className="skill-stream is-fixed">{text}</pre>
+        </SoftReveal>
       </div>
     </div>
   );
@@ -510,6 +648,7 @@ function ModePicker({ value, onChange }: { value: SkillMode; onChange: (m: Skill
       {modes.map((m) => (
         <button
           key={m.id} title={m.title}
+          aria-pressed={value === m.id}
           className={`chip skill-mode${value === m.id ? ' active' : ''}`}
           onClick={() => onChange(m.id)}
         >
@@ -518,6 +657,10 @@ function ModePicker({ value, onChange }: { value: SkillMode; onChange: (m: Skill
       ))}
     </div>
   );
+}
+
+function asDraft(skill: Skill): Draft {
+  return { ...skill, keywordsText: skill.keywords.join(', '), tagsText: skill.tags.join(', ') };
 }
 
 function splitField(value?: string): string[] {

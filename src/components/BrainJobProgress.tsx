@@ -11,6 +11,7 @@
  * is a finished model call whose result is already saved. Stopping is safe for
  * the same reason, which is why Stop sits right on the bar.
  */
+import { useState } from 'react';
 import { Square } from 'lucide-react';
 import type { BrainJob, BrainJobMember } from '../api';
 import { jobPercent } from '@shared/brain/jobProgress';
@@ -20,7 +21,7 @@ export function BrainJobProgress({
   job, onCancel, onDismiss,
 }: {
   job: BrainJob;
-  onCancel?: () => void;
+  onCancel?: () => void | Promise<void>;
   onDismiss?: () => void;
 }) {
   const live = job.status === 'planning' || job.status === 'running';
@@ -28,11 +29,21 @@ export function BrainJobProgress({
   const pct = jobPercent(job, !live);
   const encoded = job.members.reduce((s, m) => s + m.encoded, 0);
   const current = job.members.find((m) => m.characterId === job.currentCharacterId);
+  const [stopping, setStopping] = useState(false);
+
+  async function stop() {
+    setStopping(true);
+    try {
+      await onCancel?.();
+    } finally {
+      setStopping(false);
+    }
+  }
 
   return (
     <section className={`brain-job is-${job.status}`} aria-live="polite">
       <header className="brain-job-head">
-        <span className="brain-job-title">
+        <span key={`${job.status}-${job.currentCharacterId ?? ''}`} className="brain-job-title m-fade">
           {live && <GlobeLoader size={14} title="Working" />}
           {job.status === 'planning' && 'Working out how much there is to read…'}
           {job.status === 'running' && (
@@ -50,12 +61,12 @@ export function BrainJobProgress({
         </span>
 
         {live && onCancel && (
-          <button type="button" className="btn btn-ghost btn-sm" onClick={onCancel} title="Stop after the current pass">
-            <Square size={11} /> Stop
+          <button type="button" className="btn btn-ghost btn-sm m-fade" disabled={stopping} onClick={() => void stop()} title="Stop after the current pass">
+            {stopping ? <GlobeLoader size={11} title="Stopping" /> : <Square size={11} />} Stop
           </button>
         )}
         {!live && onDismiss && (
-          <button type="button" className="btn btn-ghost btn-sm" onClick={onDismiss}>Dismiss</button>
+          <button type="button" className="btn btn-ghost btn-sm m-fade" onClick={onDismiss}>Dismiss</button>
         )}
       </header>
 
@@ -90,7 +101,7 @@ function MemberRow({ member, active }: { member: BrainJobMember; active: boolean
       <span className="brain-job-member-bar">
         <i style={{ width: `${pct}%` }} />
       </span>
-      <span className="brain-job-member-note">
+      <span key={member.status} className="brain-job-member-note m-fade">
         {member.status === 'skipped' && (member.reason ?? 'skipped')}
         {member.status === 'error' && (member.error ?? 'failed')}
         {member.status === 'pending' && (member.messages ? `${member.messages} to read` : 'up to date')}

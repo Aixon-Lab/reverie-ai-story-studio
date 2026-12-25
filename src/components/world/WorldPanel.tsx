@@ -1,12 +1,16 @@
 /** The World rail: where and when the story is, what the player has decreed, and who they have met.
  *  Shows only what the player's character knows until the curtain is opened. */
+import { collapse } from '../../lib/motion';
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
-import { Eye, EyeOff, Pause, Pencil, Play, Plus, Trash2 } from 'lucide-react';
+import { ChevronRight, Eye, EyeOff, Pause, Pencil, Play, Plus, Trash2 } from 'lucide-react';
 import { PLAYER_ID, type Destiny, type WorldTempo, type WorldView, type WorldViewPerson } from '@shared/world/types';
 import { api } from '../../api';
 import { useApp } from '../../store';
 import { Avatar } from '../Avatar';
 import { useConfirm } from '../ConfirmDialog';
+import { SoftReveal } from '../SoftReveal';
+import { AiGlyph } from '../motion/AiGlyph';
+import { smoothHeight } from '../motion/smoothHeight';
 import './world.css';
 
 const POLL_MS = 3000;
@@ -14,6 +18,9 @@ const FIRST = 8;
 /** The server keeps the latest eight and drops the oldest without asking. */
 const MAX_DESTINIES = 8;
 const MAX_DESTINY_TEXT = 400;
+
+/** A destiny being written survives the rail closing or changing tab. */
+const drafts = new Map<string, DestinyFields>();
 
 /** Promotions under way. They outlive the panel, so closing the rail cannot lead to paying for the same one twice. */
 const promotions = new Map<string, Promise<void>>();
@@ -166,41 +173,43 @@ function ChatWorld({ chatId, version, busy, avatars, onPromote, onView }: WorldP
 
   if (!view) {
     return (
-      <div className="wld">
+      <div className="wld" key="loading">
         {loadError
           ? <Problem text={loadError} action="Retry" onAction={() => { setLoadError(''); void refresh(); }} />
-          : <p className="t-caption" role="status">Loading…</p>}
+          : <div className="wld-skeleton m-fade" role="status" aria-label="Loading the world"><i /><i /><i /><i /></div>}
       </div>
     );
   }
 
   const problems = (
     <>
-      {(actionError || loadError) && (
-        <div className="wld-alerts">
+      {/* The reveal itself is the sticky box; inside a wrapper it would not stick. */}
+      <SoftReveal show={!!(actionError || loadError)} className="wld-alerts">
+        <div className="wld-alerts-list">
           {actionError && <Problem text={actionError} action="Dismiss" onAction={() => setActionError('')} />}
           {loadError && <Problem text={loadError} action="Retry" onAction={() => void refresh()} />}
         </div>
-      )}
-      {view.error && <Problem text={`The world could not move on last time. ${view.error}`} />}
+      </SoftReveal>
+      <SoftReveal show={!!view.error}><Problem text={`The world could not move on last time. ${view.error}`} /></SoftReveal>
     </>
   );
 
   if (!view.exists) {
     const waking = view.working || pending.has('start');
     return (
-      <div className="wld">
-        <div className="wld-empty">
+      <div className="wld m-fade" key="empty">
+        <div className="wld-empty" ref={smoothHeight}>
           <h3 className="t-heading">A living world</h3>
           <p>People here get lives of their own. Things happen while you are elsewhere, and they can find their way back to you.</p>
           {waking ? (
-            <div role="status" className="wld-waking">
+            <div role="status" className="wld-waking m-fade">
               <span className="wld-bar" aria-hidden />
               <span className="t-caption">Waking this world. This takes 10 to 60 seconds.</span>
             </div>
           ) : (
             <button type="button" className="btn btn-primary btn-sm" disabled={busy}
               onClick={() => void act('start', () => api.world.start(chatId))}>
+              <AiGlyph size={15} />
               Wake this world
             </button>
           )}
@@ -218,16 +227,27 @@ function ChatWorld({ chatId, version, busy, avatars, onPromote, onView }: WorldP
   const here = people.filter((p) => p.here);
   const full = view.destinies.length >= MAX_DESTINIES;
 
+  /** The row closes as soon as the server agrees, and comes back if it does not. */
+  async function removeRow(key: string, change: () => Promise<WorldView>) {
+    let stay = () => {};
+    const done = await act(key, async () => {
+      const next = await change();
+      stay = await collapse(document.querySelector(`[data-row="${CSS.escape(key)}"]`));
+      return next;
+    });
+    if (!done) stay();
+  }
+
   async function removeDestiny(d: Destiny) {
     if (!await confirm({ title: 'Remove this destiny?', body: d.text, confirmLabel: 'Remove', danger: true }) || !alive.current) return;
-    await act(`destiny:${d.id}`, () => api.world.removeDestiny(chatId, d.id));
+    await removeRow(`destiny:${d.id}`, () => api.world.removeDestiny(chatId, d.id));
   }
 
   async function removePerson(p: WorldViewPerson) {
     if (!await confirm({
       title: `Remove ${p.name}?`, body: 'They leave this world. What is already written stays in the chat.', confirmLabel: 'Remove', danger: true,
     }) || !alive.current) return;
-    await act(`person:${p.id}`, () => api.world.removePerson(chatId, p.id));
+    await removeRow(`person:${p.id}`, () => api.world.removePerson(chatId, p.id));
   }
 
   async function reset() {
@@ -249,21 +269,21 @@ function ChatWorld({ chatId, version, busy, avatars, onPromote, onView }: WorldP
   }
 
   return (
-    <div className="wld">
+    <div className="wld m-fade" key="world">
       {problems}
 
-      <Section title="Now" aside={view.working && <span className="wld-working" role="status">The world is moving</span>}>
+      <Section title="Now" aside={view.working && <span className="wld-working m-fade" role="status">The world is moving</span>}>
         <p className="wld-when">{[view.when, view.time].filter(Boolean).join(' · ')}</p>
         {view.place && <p className="wld-text">{view.place}</p>}
         <p className="t-caption">{here.length ? `Here with you: ${here.map((p) => p.name).join(', ')}` : 'Nobody else is here.'}</p>
-        {!view.enabled && <p className="t-caption">This world is off. Nothing moves until you turn it on in Settings.</p>}
+        <SoftReveal show={!view.enabled}><p className="t-caption">This world is off. Nothing moves until you turn it on in Settings.</p></SoftReveal>
       </Section>
 
       <Section title="Destinies">
         <p className="t-caption">Characters never see these, and they may refuse.</p>
         {full
-          ? <p className="t-caption">You have {MAX_DESTINIES} destinies. Remove one to add another.</p>
-          : <DestinyForm submitLabel="Add destiny" saving={pending.has('add')}
+          ? <p className="t-caption m-fade">You have {MAX_DESTINIES} destinies. Remove one to add another.</p>
+          : <DestinyForm submitLabel="Add destiny" draftKey={chatId} saving={pending.has('add')}
               onSubmit={(fields) => act('add', () => api.world.addDestiny(chatId, fields))} />}
         {view.destinies.length > 0 && (
           <ul className="wld-list">
@@ -301,6 +321,8 @@ function ChatWorld({ chatId, version, busy, avatars, onPromote, onView }: WorldP
       </Section>
 
       <Section title="Behind the curtain">
+        {/* The height glides; secrets leave the page the moment the curtain closes. */}
+        <div className="wld-curtain" ref={smoothHeight}>
         {!curtain && view.openThreads > 0 && (
           <p className="wld-text">
             {view.openThreads === 1 ? '1 thing is moving that you don’t know about.' : `${view.openThreads} things are moving that you don’t know about.`}
@@ -313,9 +335,9 @@ function ChatWorld({ chatId, version, busy, avatars, onPromote, onView }: WorldP
           {curtain ? <EyeOff size={15} aria-hidden /> : <Eye size={15} aria-hidden />}
           {curtain ? 'Close the curtain' : 'Look behind the curtain'}
         </button>
-        {curtain && !reveal && !loadError && <p className="t-caption" role="status">Loading…</p>}
-        {reveal && (view.threads.length === 0 ? <p className="t-caption">Nothing is under way.</p> : (
-          <ul className="wld-list">
+        {curtain && !reveal && !loadError && <p className="t-caption m-fade" role="status">Loading…</p>}
+        {reveal && (view.threads.length === 0 ? <p className="t-caption m-fade">Nothing is under way.</p> : (
+          <ul className="wld-list m-fade">
             {view.threads.map((t) => (
               <li key={t.id} className="wld-row">
                 <span className="wld-name">{t.title}</span>
@@ -328,6 +350,7 @@ function ChatWorld({ chatId, version, busy, avatars, onPromote, onView }: WorldP
             ))}
           </ul>
         ))}
+        </div>
       </Section>
 
       <Section title="Settings">
@@ -359,7 +382,7 @@ function NewStories() {
         <span className="skill-switch-track" aria-hidden><span className="skill-switch-thumb" /></span>
         <span className="t-label">Start a world in new conversations</span>
       </label>
-      {error && <Problem text={error} />}
+      <SoftReveal show={!!error}><Problem text={error} /></SoftReveal>
     </>
   );
 }
@@ -411,7 +434,7 @@ function MoreList<T>({ items, empty, render }: { items: T[]; empty: string; rend
   if (!items.length) return <p className="t-caption">{empty}</p>;
   return (
     <>
-      <ul className="wld-list">{(all ? items : items.slice(0, FIRST)).map(render)}</ul>
+      <ul className="wld-list" ref={smoothHeight}>{(all ? items : items.slice(0, FIRST)).map(render)}</ul>
       {items.length > FIRST && (
         <button type="button" className="chip wld-start" aria-expanded={all} onClick={() => setAll(!all)}>
           {all ? 'Show fewer' : `Show ${items.length - FIRST} more`}
@@ -423,23 +446,34 @@ function MoreList<T>({ items, empty, render }: { items: T[]; empty: string; rend
 
 type DestinyFields = Pick<Destiny, 'text' | 'strength' | 'pace'>;
 
-function DestinyForm({ initial, submitLabel, saving, onSubmit, onCancel }: {
+function DestinyForm({ initial, draftKey, submitLabel, saving, onSubmit, onCancel }: {
   initial?: DestinyFields;
+  /** Keeps what is being written under this key until it is saved. */
+  draftKey?: string;
   submitLabel: string;
   saving: boolean;
   onSubmit: (fields: DestinyFields) => Promise<boolean>;
   onCancel?: () => void;
 }) {
-  const [text, setText] = useState(initial?.text ?? '');
-  const [strength, setStrength] = useState<Destiny['strength']>(initial?.strength ?? 'pull');
-  const [pace, setPace] = useState<Destiny['pace']>(initial?.pace ?? 'steady');
+  const [kept] = useState(() => (draftKey ? drafts.get(draftKey) : undefined));
+  const [text, setText] = useState(initial?.text ?? kept?.text ?? '');
+  const [strength, setStrength] = useState<Destiny['strength']>(initial?.strength ?? kept?.strength ?? 'pull');
+  const [pace, setPace] = useState<Destiny['pace']>(initial?.pace ?? kept?.pace ?? 'steady');
+  useEffect(() => {
+    if (!draftKey) return;
+    if (text) drafts.set(draftKey, { text, strength, pace }); else drafts.delete(draftKey);
+  }, [draftKey, text, strength, pace]);
 
   async function submit(e: FormEvent) {
     e.preventDefault();
     const sent = text.trim();
     if (!sent || saving) return;
     // Keep the words if it failed, or if more were typed meanwhile.
-    if (await onSubmit({ text: sent, strength, pace }) && !initial) setText((now) => (now.trim() === sent ? '' : now));
+    if (await onSubmit({ text: sent, strength, pace }) && !initial) {
+      // Also when the panel has closed meanwhile, so a saved destiny is not offered again.
+      if (draftKey && drafts.get(draftKey)?.text.trim() === sent) drafts.delete(draftKey);
+      setText((now) => (now.trim() === sent ? '' : now));
+    }
   }
 
   return (
@@ -474,19 +508,20 @@ function DestinyRow({ destiny: d, saving, onPatch, onRemove }: {
   }, [editing]);
   const stopEditing = () => { returnFocus.current = true; setEditing(false); };
 
+  const [showRefused, setShowRefused] = useState(false);
   const done = d.status === 'fulfilled';
   const paused = d.status === 'paused';
 
   if (editing && !done) {
     return (
-      <li className="wld-row">
+      <li className="wld-row" ref={smoothHeight}>
         <DestinyForm initial={d} submitLabel="Save" saving={saving} onCancel={stopEditing}
           onSubmit={async (fields) => { const ok = await onPatch(fields); if (ok) stopEditing(); return ok; }} />
       </li>
     );
   }
   return (
-    <li className={`wld-row${done || paused ? ' is-dim' : ''}`}>
+    <li className={`wld-row${done || paused ? ' is-dim' : ''}`} data-row={`destiny:${d.id}`} ref={smoothHeight}>
       <div className="wld-row-top">
         <span className="wld-text">{d.text}</span>
         <span className="wld-icons">
@@ -513,10 +548,12 @@ function DestinyRow({ destiny: d, saving, onPatch, onRemove }: {
         ]).filter(Boolean).join(' · ')}
       </span>
       {d.resisted.length > 0 && (
-        <details className="wld-refused">
-          <summary className="t-caption">Refused {d.resisted.length === 1 ? 'once' : `${d.resisted.length} times`}</summary>
-          <ul>{d.resisted.map((r, i) => <li key={i} className="t-caption">{r}</li>)}</ul>
-        </details>
+        <div className="wld-refused">
+          <button type="button" className="t-caption" aria-expanded={showRefused} onClick={() => setShowRefused(!showRefused)}>
+            <ChevronRight size={12} aria-hidden /> Refused {d.resisted.length === 1 ? 'once' : `${d.resisted.length} times`}
+          </button>
+          <SoftReveal show={showRefused}><ul>{d.resisted.map((r, i) => <li key={i} className="t-caption">{r}</li>)}</ul></SoftReveal>
+        </div>
       )}
     </li>
   );
@@ -534,7 +571,7 @@ function PersonRow({ person: p, avatar, reveal, promoting, locked, cannotPromote
 }) {
   const met = !p.met ? 'Not met' : p.appearances > 1 ? `Met ${p.appearances} times` : p.appearances === 1 ? 'Met once' : '';
   return (
-    <li className="wld-row wld-person">
+    <li className="wld-row wld-person" data-row={`person:${p.id}`}>
       <Avatar key={avatar} src={avatar} name={p.name} characterId={p.characterId} size={36} interactive={false} />
       <div className="wld-person-body">
         <span className="wld-name">{p.name}</span>
@@ -543,7 +580,7 @@ function PersonRow({ person: p, avatar, reveal, promoting, locked, cannotPromote
           {[p.role && sentence(p.role), met].filter(Boolean).join(' · ')}
         </span>
         {reveal && (p.want || p.doing || p.where || p.secret) && (
-          <dl className="wld-facts">
+          <dl className="wld-facts m-fade">
             {p.want && <><dt>Wants</dt><dd>{p.want}</dd></>}
             {p.doing && <><dt>Doing</dt><dd>{p.doing}</dd></>}
             {p.where && <><dt>Where</dt><dd>{p.where}</dd></>}
@@ -551,11 +588,11 @@ function PersonRow({ person: p, avatar, reveal, promoting, locked, cannotPromote
           </dl>
         )}
         {!p.characterId && (promoting
-          ? <span className="t-caption" role="status">Writing their part. This can take a minute or two.</span>
+          ? <span className="t-caption wld-writing m-fade" role="status"><AiGlyph busy size={14} />Writing their part. This can take a minute or two.</span>
           : (
             <div className="wld-actions">
               <button type="button" className="chip" disabled={cannotPromote || locked} aria-label={`Give ${p.name} a full part`} onClick={onPromote}>
-                Give them a full part
+                <AiGlyph size={13} /> Give them a full part
               </button>
               <button type="button" className="chip" disabled={locked} aria-label={`Remove ${p.name} from this world`} onClick={onRemove}>
                 Remove from this world

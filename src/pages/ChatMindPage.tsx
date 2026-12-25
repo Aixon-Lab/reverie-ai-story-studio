@@ -10,7 +10,7 @@
  *
  * Route: `/mind/:chatId`. One character's mind stays at `/mind/:chatId/:characterId`.
  */
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import {
   Activity, Brain, ChevronLeft, MessageSquare, RefreshCw, TriangleAlert, VolumeX,
@@ -22,6 +22,7 @@ import { Avatar } from '../components/Avatar';
 import { useMergedSave } from '../lib/useMergedSave';
 import { BrainJobProgress } from '../components/BrainJobProgress';
 import { GlobeLoader } from '../components/GlobeLoader';
+import { SoftReveal } from '../components/SoftReveal';
 import { PaceControl, SettingRow, ShareControl, ToggleRow } from '../components/mind/SettingRow';
 
 const MAX_SHARE = 1 / 3;
@@ -33,7 +34,12 @@ export function ChatMindPage() {
   const [data, setData] = useState<ChatMindOverview | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  /** Reading the memory failed. Separate, so a background refresh cannot wipe an action's error. */
+  const [loadError, setLoadError] = useState('');
   const [note, setNote] = useState('');
+  const noteTimer = useRef(0);
+  useEffect(() => () => window.clearTimeout(noteTimer.current), []);
+  const [starting, setStarting] = useState(false);
   /** The run in flight (or the one that just finished, until dismissed). */
   const [job, setJob] = useState<BrainJob | null>(null);
 
@@ -41,9 +47,9 @@ export function ChatMindPage() {
     if (!chatId) return;
     try {
       setData(await api.brain.chat(chatId));
-      setError('');
+      setLoadError('');
     } catch (err: any) {
-      setError(err?.message ?? 'Could not read this conversation’s memory.');
+      setLoadError(err?.message ?? 'Could not read this conversation’s memory.');
     } finally {
       setLoading(false);
     }
@@ -112,7 +118,8 @@ export function ChatMindPage() {
       setNote(res.applied
         ? `Applied to ${res.applied} mind${res.applied === 1 ? '' : 's'}`
         : 'Saved — minds born here will start with this');
-      window.setTimeout(() => setNote(''), 2500);
+      window.clearTimeout(noteTimer.current);
+      noteTimer.current = window.setTimeout(() => setNote(''), 2500);
     } catch (err: any) {
       setError(err?.message ?? 'Could not save memory settings.');
       await load();
@@ -120,13 +127,16 @@ export function ChatMindPage() {
   });
 
   async function consolidateAll(force = false) {
-    if (!chatId) return;
+    if (!chatId || starting) return;
     setError('');
+    setStarting(true);
     try {
       // Returns immediately with a job; the bar takes over from here.
       setJob(await api.brain.chatConsolidate(chatId, force));
     } catch (err: any) {
       setError(err?.message ?? 'Consolidation failed.');
+    } finally {
+      setStarting(false);
     }
   }
 
@@ -134,8 +144,9 @@ export function ChatMindPage() {
     if (!job) return;
     try {
       setJob(await api.brain.cancelJob(job.id));
-    } catch {
-      setJob(null);
+    } catch (err: any) {
+      // The bar stays: the run may well still be going.
+      setError(`Could not stop the run: ${err?.message ?? 'no connection'}.`);
     }
   }
 
@@ -143,20 +154,35 @@ export function ChatMindPage() {
 
   if (loading) {
     return (
-      <div className="mind-empty">
+      <div key="loading" className="mind-empty m-fade">
         <GlobeLoader size={36} />
         <p className="t-caption">Reading the cast’s memory…</p>
       </div>
     );
   }
 
-  const cfg = data?.resolved;
+  // Nothing was read: say that, instead of claiming an empty cast.
+  if (!data) {
+    return (
+      <div key="failed" className="mind-empty m-rise" role="alert">
+        <TriangleAlert size={28} strokeWidth={1.6} aria-hidden />
+        <p className="t-caption">{loadError || 'Could not read this conversation’s memory.'}</p>
+        <div className="chat-load-error-actions">
+          <button type="button" className="btn btn-primary btn-sm" onClick={() => { setLoading(true); void load(); }}>Retry</button>
+          <button type="button" className="btn btn-ghost btn-sm" onClick={() => nav(`/chat/${chatId}`)}>Back</button>
+        </div>
+      </div>
+    );
+  }
+
+  const cfg = data.resolved;
+  const banner = error || loadError;
   const running = !!job && (job.status === 'planning' || job.status === 'running');
   const withBrains = data?.members.filter((m) => m.hasBrain).length ?? 0;
   const totalMemories = data?.members.reduce((s, m) => s + (m.summary?.counts.total ?? 0), 0) ?? 0;
 
   return (
-    <div className="mind-page mind-cast-page">
+    <div key="page" className="mind-page mind-cast-page m-fade">
       <header className="mind-head">
         <button className="icon-btn mind-back" onClick={() => nav(-1)} title="Back"><ChevronLeft size={20} /></button>
         <span className="mind-head-icon"><Brain size={22} strokeWidth={1.6} /></span>
@@ -173,12 +199,15 @@ export function ChatMindPage() {
         </div>
         <span style={{ flex: 1 }} />
         <div className="btn-row">
-          <button className="btn btn-secondary btn-sm" disabled={running} onClick={() => void consolidateAll(false)}>
-            {running ? <><GlobeLoader size={13} /> Running…</> : <><Activity size={14} /> Consolidate all</>}
+          <button className="btn btn-secondary btn-sm" disabled={running || starting} onClick={() => void consolidateAll(false)}>
+            <span className="m-stack">
+              <span data-off={running || starting ? true : undefined}><Activity size={14} /> Consolidate all</span>
+              <span data-off={running || starting ? undefined : true}><GlobeLoader size={13} /> Running…</span>
+            </span>
           </button>
           <button
             className="btn btn-ghost btn-sm"
-            disabled={running}
+            disabled={running || starting}
             title="Re-read this conversation from the very start, for every character"
             onClick={() => void consolidateAll(true)}
           >
@@ -188,26 +217,35 @@ export function ChatMindPage() {
       </header>
 
       <div className="mind-scroll">
-      {job && (
-        <div className="mind-cast-progress">
-          <BrainJobProgress job={job} onCancel={() => void cancelRun()} onDismiss={() => setJob(null)} />
-        </div>
-      )}
+      <SoftReveal show={!!job}>
+        {job && (
+          <div className="mind-cast-progress">
+            <BrainJobProgress job={job} onCancel={cancelRun} onDismiss={() => setJob(null)} />
+          </div>
+        )}
+      </SoftReveal>
 
-      {error && (
-        <div className="mind-banner">
-          <TriangleAlert size={15} /> {error}
-          <button className="btn btn-ghost btn-sm" onClick={() => setError('')}>Dismiss</button>
+      <SoftReveal show={!!banner}>
+        <div className="mind-banner" role="alert">
+          <TriangleAlert size={15} /> {banner}
+          <span className="chat-banner-actions">
+            {loadError && !error && (
+              <button type="button" className="btn btn-secondary btn-sm" onClick={() => void load()}>Retry</button>
+            )}
+            <button type="button" className="btn btn-ghost btn-sm" onClick={() => { setError(''); setLoadError(''); }}>Dismiss</button>
+          </span>
         </div>
-      )}
-      {note && <p className="t-caption mind-cast-note">{note}</p>}
+      </SoftReveal>
+      <SoftReveal show={!!note}>
+        <p className="t-caption mind-cast-note" role="status">{note}</p>
+      </SoftReveal>
 
-      {data && !data.globalEnabled && (
+      <SoftReveal show={!data.globalEnabled}>
         <div className="mind-banner">
           <TriangleAlert size={15} /> Memory is switched off globally — open the Memory drawer to turn
           it back on. Nothing here is deleted meanwhile.
         </div>
-      )}
+      </SoftReveal>
 
       <section className="mind-cast">
         {data?.members.map((m) => (
@@ -217,7 +255,7 @@ export function ChatMindPage() {
             onOpen={() => nav(`/mind/${encodeURIComponent(chatId)}/${encodeURIComponent(m.characterId)}`)}
           />
         ))}
-        {!data?.members.length && (
+        {!data.members.length && (
           <p className="t-caption">No characters in this conversation yet.</p>
         )}
       </section>

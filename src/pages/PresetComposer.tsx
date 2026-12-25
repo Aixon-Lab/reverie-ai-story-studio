@@ -1,21 +1,60 @@
 /** Preset Composer — the full ST Prompt Manager, visual: drag-reorder, toggle, edit, add, samplers, utility prompts. */
-import { useMemo, useState } from 'react';
-import { Reorder } from 'framer-motion';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { AnimatePresence, Reorder } from 'framer-motion';
 import type { Preset, PresetPrompt, PromptOrderEntry } from '@shared/types';
 import { api } from '../api';
 import { useApp } from '../store';
 import { SamplerControls } from '../components/SamplerControls';
 import { useConfirm } from '../components/ConfirmDialog';
 import { PageLoader } from '../components/GlobeLoader';
+import { SoftReveal } from '../components/SoftReveal';
+import { AsyncButton, StatusPill, useStatus } from '../components/pageKit';
+import { MS, spring } from '../lib/motion';
+
+type Removed = { presetId: string; prompt: PresetPrompt; order: PromptOrderEntry; index: number };
 
 export function PresetComposer() {
   const { presets, settings, setPresets, setActivePresetId } = useApp();
-  const patch = useApp((s) => s.patchActivePreset);
-  const commit = useApp((s) => s.commitActivePreset);
+  const patchStore = useApp((s) => s.patchActivePreset);
   const preset = useApp((s) => s.activePreset());
   const confirm = useConfirm();
   const [editingId, setEditingId] = useState<string | null>(null);
-  const [status, setStatus] = useState('');
+  const toast = useStatus();
+  const [removed, setRemoved] = useState<Removed | null>(null);
+  /** Presets edited in memory and not yet written. */
+  const dirty = useRef(new Set<string>());
+  const queue = useRef<Promise<void>>(Promise.resolve());
+  const editor = useRef<HTMLDivElement>(null);
+
+  /** Writes one preset. Saves run in order, and a reply never overwrites newer typing. */
+  function save(id: string, note = 'Saved') {
+    dirty.current.delete(id);
+    queue.current = queue.current.then(async () => {
+      const snapshot = useApp.getState().presets.find((p) => p.id === id);
+      if (!snapshot) return;
+      try {
+        const saved = await api.updatePreset(id, snapshot);
+        const now = useApp.getState().presets;
+        if (now.find((p) => p.id === id) === snapshot) setPresets(now.map((p) => (p.id === id ? saved : p)));
+        if (note) toast.flash(note);
+      } catch (err: any) {
+        dirty.current.add(id);
+        toast.fail(`Could not save: ${err?.message ?? 'unknown error'}`);
+      }
+    });
+    return queue.current;
+  }
+  const flush = useRef(() => {});
+  flush.current = () => { for (const id of [...dirty.current]) void save(id); };
+  // Leaving the page keeps the last edit.
+  useEffect(() => () => flush.current(), []);
+
+  useEffect(() => {
+    if (!editingId) return;
+    // After the reveal has its height, so there is something to scroll to.
+    const t = window.setTimeout(() => editor.current?.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' }), MS.quick);
+    return () => window.clearTimeout(t);
+  }, [editingId]);
 
   const orderedPrompts = useMemo(() => {
     if (!preset) return [];
@@ -24,16 +63,48 @@ export function PresetComposer() {
       .filter((x): x is { order: PromptOrderEntry; prompt: PresetPrompt } => !!x.prompt);
   }, [preset]);
 
-  if (!preset || !settings) return <PageLoader label="Opening the preset…" />;
+  const pill = <StatusPill text={toast.text} error={toast.error} onDismiss={toast.clear} />;
 
-  function flash(msg: string) {
-    setStatus(msg);
-    setTimeout(() => setStatus(''), 1600);
+  async function importPreset(f: File) {
+    try {
+      const imported = await api.importPreset(f.name, JSON.parse(await f.text()));
+      setPresets([...useApp.getState().presets, imported]);
+      await setActivePresetId(imported.id);
+      toast.flash('Imported');
+    } catch (err: any) { toast.fail(`Import failed: ${err.message}`); }
+  }
+  const importButton = (
+    <label className="btn btn-secondary btn-sm" style={{ cursor: 'pointer' }}>
+      Import
+      <input type="file" accept=".json" style={{ display: 'none' }} onChange={(e) => {
+        const f = e.target.files?.[0];
+        e.target.value = '';
+        if (f) void importPreset(f);
+      }} />
+    </label>
+  );
+
+  if (!settings) return <PageLoader label="Opening the preset…" />;
+  if (!preset) {
+    return (
+      <div className="page-scroll preset-page">
+        <div className="preset-page-inner page-missing m-fade">
+          <p className="t-heading">No presets yet</p>
+          <p className="t-caption">Import a preset file to start composing.</p>
+          <div className="btn-row">{importButton}</div>
+        </div>
+        {pill}
+      </div>
+    );
   }
 
-  async function commitNow() {
-    await commit();
-    flash('Saved');
+  function patch(partial: Partial<Preset>) {
+    dirty.current.add(preset!.id);
+    patchStore(partial);
+  }
+
+  function commitNow() {
+    return dirty.current.has(preset!.id) ? save(preset!.id) : undefined;
   }
 
   function setOrder(newOrder: PromptOrderEntry[]) {
@@ -62,6 +133,10 @@ export function PresetComposer() {
   }
 
   function removePrompt(identifier: string) {
+    const prompt = preset!.prompts.find((p) => p.identifier === identifier);
+    const index = preset!.prompt_order.findIndex((o) => o.identifier === identifier);
+    if (prompt && index >= 0) setRemoved({ presetId: preset!.id, prompt, order: preset!.prompt_order[index], index });
+    if (editingId === identifier) setEditingId(null);
     patch({
       prompts: preset!.prompts.filter((p) => p.identifier !== identifier),
       prompt_order: preset!.prompt_order.filter((o) => o.identifier !== identifier),
@@ -69,17 +144,30 @@ export function PresetComposer() {
     void commitNow();
   }
 
+  function undoRemove() {
+    if (!removed || removed.presetId !== preset!.id) return;
+    const order = preset!.prompt_order.slice();
+    order.splice(removed.index, 0, removed.order);
+    patch({ prompts: [...preset!.prompts, removed.prompt], prompt_order: order });
+    setRemoved(null);
+    void commitNow();
+  }
+
   async function duplicatePreset() {
     const copy = { ...preset!, id: `${preset!.id}-copy-${Date.now().toString(36)}`, name: `${preset!.name} (copy)` };
-    const saved = await api.updatePreset(copy.id, copy);
-    setPresets([...presets, saved]);
-    await setActivePresetId(saved.id);
-    flash('Duplicated');
+    try {
+      const saved = await api.updatePreset(copy.id, copy);
+      setPresets([...useApp.getState().presets, saved]);
+      await setActivePresetId(saved.id);
+      toast.flash('Duplicated');
+    } catch (err: any) {
+      toast.fail(`Could not duplicate: ${err?.message ?? 'unknown error'}`);
+    }
   }
 
   async function deletePreset() {
     if (presets.length <= 1) {
-      setStatus('Keep at least one preset.');
+      toast.fail('Keep at least one preset.');
       return;
     }
     const ok = await confirm({
@@ -90,13 +178,15 @@ export function PresetComposer() {
     });
     if (!ok) return;
     try {
+      dirty.current.delete(preset!.id);
+      await queue.current;
       await api.deletePreset(preset!.id);
       const next = presets.filter((p) => p.id !== preset!.id);
       setPresets(next);
       await setActivePresetId(next[0].id);
-      flash('Deleted');
+      toast.flash('Deleted');
     } catch (err: any) {
-      setStatus(err.message ?? 'Delete failed');
+      toast.fail(err.message ?? 'Delete failed');
     }
   }
 
@@ -106,28 +196,20 @@ export function PresetComposer() {
         <header className="preset-head">
           <h1 className="t-display-md">Presets</h1>
           <label className="field-label">Active preset<select className="input" value={settings.activePresetId}
-            onChange={(e) => setActivePresetId(e.target.value)}>
+            onChange={(e) => {
+              flush.current();
+              setEditingId(null);
+              setRemoved(null);
+              setActivePresetId(e.target.value).catch((err: any) => toast.fail(err?.message ?? 'Could not switch preset.'));
+            }}>
             {presets.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
           </select></label>
           <label className="field-label">Name<input className="input" value={preset.name}
             onChange={(e) => patch({ name: e.target.value })} onBlur={commitNow} /></label>
           <div className="preset-head-actions">
-          <span className="t-caption" style={{ color: 'var(--accent)' }}>{status}</span>
-          <label className="btn btn-secondary btn-sm" style={{ cursor: 'pointer' }}>
-            Import
-            <input type="file" accept=".json" style={{ display: 'none' }} onChange={async (e) => {
-              const f = e.target.files?.[0];
-              if (!f) return;
-              try {
-                const imported = await api.importPreset(f.name, JSON.parse(await f.text()));
-                setPresets([...presets, imported]);
-                await setActivePresetId(imported.id);
-                flash('Imported');
-              } catch (err: any) { setStatus(`Import failed: ${err.message}`); }
-            }} />
-          </label>
+          {importButton}
           <a className="btn btn-secondary btn-sm" href={`/api/presets/${preset.id}/export.json`}>Export</a>
-          <button className="btn btn-secondary btn-sm" onClick={() => void duplicatePreset()}>Duplicate</button>
+          <AsyncButton className="btn btn-secondary btn-sm" busyLabel="Copying…" onClick={duplicatePreset}>Duplicate</AsyncButton>
           <button
             className="btn btn-ghost btn-sm btn-danger"
             onClick={() => void deletePreset()}
@@ -150,15 +232,26 @@ export function PresetComposer() {
               <span style={{ flex: 1 }} />
               <button className="btn btn-secondary btn-sm" onClick={addPrompt}>+ Add Prompt</button>
             </div>
-            <Reorder.Group axis="y" as="div" values={orderedPrompts.map((x) => x.order.identifier)}
+            <SoftReveal show={!!removed && removed.presetId === preset.id}>
+              <div className="page-note" role="status">
+                <span className="t-caption">Removed “{removed?.prompt.name}”.</span>
+                <button type="button" className="btn btn-ghost btn-sm" onClick={undoRemove}>Undo</button>
+              </div>
+            </SoftReveal>
+            <Reorder.Group key={preset.id} axis="y" as="div" values={orderedPrompts.map((x) => x.order.identifier)}
               onReorder={(ids: string[]) => setOrder(ids.map((id) => preset.prompt_order.find((o) => o.identifier === id)!))}>
+              <AnimatePresence initial={false}>
               {orderedPrompts.map(({ order, prompt }) => (
                 <Reorder.Item key={order.identifier} value={order.identifier} as="div"
+                  initial={{ opacity: 0, height: 0 }}
+                  animate={{ opacity: order.enabled ? 1 : 0.45, height: 'auto' }}
+                  exit={{ opacity: 0, height: 0, paddingTop: 0, paddingBottom: 0 }}
+                  transition={spring.base}
                   onDragEnd={() => commitNow()}
                   style={{
                     display: 'flex', alignItems: 'center', gap: 10, padding: '9px 10px',
                     borderBottom: '1px solid var(--hairline)', background: 'var(--surface-0)',
-                    opacity: order.enabled ? 1 : 0.45, cursor: 'grab',
+                    cursor: 'grab', overflow: 'hidden',
                   }}>
                   <span className="t-caption" style={{ cursor: 'grab', userSelect: 'none' }}>⋮⋮</span>
                   <button
@@ -173,19 +266,24 @@ export function PresetComposer() {
                     <button className="btn btn-ghost btn-sm btn-danger" style={{ height: 32, padding: '0 12px' }}
                       onClick={() => removePrompt(prompt.identifier)}>Remove</button>
                   )}
-                  <button className={`chip ${order.enabled ? 'active' : ''}`} style={{ height: 22 }}
+                  <button type="button" className={`chip preset-toggle ${order.enabled ? 'active' : ''}`} style={{ height: 22 }}
+                    aria-pressed={order.enabled} aria-label={`${prompt.name} enabled`}
                     onClick={() => toggle(order.identifier)}>
                     {order.enabled ? 'On' : 'Off'}
                   </button>
                 </Reorder.Item>
               ))}
+              </AnimatePresence>
             </Reorder.Group>
 
-            {editingId && (() => {
+            <SoftReveal show={!!preset.prompts.find((x) => x.identifier === editingId && !x.marker)}>
+            {(() => {
               const p = preset.prompts.find((x) => x.identifier === editingId);
               if (!p || p.marker) return null;
               return (
-                <div style={{ marginTop: 18, padding: 18, border: '1px solid var(--hairline-strong)', borderRadius: 'var(--r-input)' }}>
+                <div ref={editor} key={p.identifier} className="m-fade"
+                  onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node) && dirty.current.has(preset.id)) void commitNow(); }}
+                  style={{ marginTop: 18, padding: 18, border: '1px solid var(--hairline-strong)', borderRadius: 'var(--r-input)' }}>
                   <div style={{ display: 'grid', gridTemplateColumns: '1fr 140px', gap: 14, marginBottom: 12 }}>
                     <div>
                       <label className="field-label">Name</label>
@@ -205,12 +303,13 @@ export function PresetComposer() {
                   <textarea className="textarea" rows={6} value={p.content ?? ''}
                     onChange={(e) => updatePrompt(p.identifier, { content: e.target.value })} />
                   <div style={{ marginTop: 10, display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-                    <button className="btn btn-ghost btn-sm" onClick={() => setEditingId(null)}>Close</button>
+                    <button className="btn btn-ghost btn-sm" onClick={() => { flush.current(); setEditingId(null); }}>Close</button>
                     <button className="btn btn-primary btn-sm" onClick={() => { void commitNow(); setEditingId(null); }}>Save</button>
                   </div>
                 </div>
               );
             })()}
+            </SoftReveal>
           </section>
 
           {/* Right column: samplers + utility prompts */}
@@ -234,6 +333,7 @@ export function PresetComposer() {
           </div>
         </div>
       </div>
+      {pill}
     </div>
   );
 }

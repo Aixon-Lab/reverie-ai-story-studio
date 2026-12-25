@@ -1,0 +1,102 @@
+/* Motion additions: pages. Tokens and rules live in ./motion.css */
+
+/* ---- shared page states (components/pageKit.tsx) ---- */
+/* Out of flow, so saying "Saved" never moves the page. */
+.page-status {
+  position: fixed; left: 0; right: 0; bottom: 22px; z-index: 120;
+  width: fit-content; max-width: min(560px, calc(100% - 32px)); margin-inline: auto;
+  display: flex; align-items: center; gap: 12px;
+  padding: 9px 16px; border-radius: var(--r-input);
+  border: 1px solid var(--hairline-strong); background: var(--surface-0);
+  box-shadow: var(--shadow-float, 0 12px 32px rgba(0, 0, 0, 0.5));
+  color: var(--accent); font-size: 13px;
+}
+.page-status.is-error { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 45%, var(--hairline)); }
+.page-error { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; color: var(--danger); }
+.page-error p { margin: 0; white-space: pre-line; }
+.home-page .page-error { margin-bottom: 18px; }
+.page-note, .creator-ai-note { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 0; }
+.page-missing { display: flex; flex-direction: column; align-items: flex-start; gap: 12px; }
+.page-field-error { color: var(--danger); margin-top: 6px; }
+
+/* A dialog holding focus itself needs no ring; its controls keep theirs. */
+.creator-modal[tabindex='-1']:focus-visible, .creator-modal [tabindex='-1']:focus-visible, .skill-modal[tabindex='-1']:focus-visible { outline: none; }
+
+/* ---- home ---- */
+.char-card, .creator-pool-card, .skill-card {
+  transition: opacity var(--dur-base) var(--ease-out), border-color var(--ease-micro), scale var(--spring-press-t) var(--spring-press);
+}
+.char-card.is-opening, .group-card-wrap .is-opening { scale: 0.98; border-color: var(--hairline-strong); }
+.char-card.is-removing, .creator-pool-card.is-removing, .skill-card.is-removing { opacity: 0.35; scale: 0.97; pointer-events: none; }
+/* Held back past the double-click window, so opening a portrait never flashes it. */
+.char-card-wait { position: absolute; inset: 0; display: grid; place-items: center; background: rgba(0, 0, 0, 0.4); pointer-events: none; animation: motion-in-fade var(--dur-base) var(--ease-out) 300ms backwards; }
+
+/* ---- creator ---- */
+.creator-drop-hero { transition: border-color var(--ease-micro), background-color var(--ease-micro); }
+.creator-drop-hero.is-dragover { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.creator-lock { display: contents; }
+.creator-lock > * { transition: opacity var(--dur-base) var(--ease-out); }
+.creator-lock.is-ai > * { opacity: 0.55; }
+/* The fields an AI run wrote light up one after another. */
+@keyframes page-ai-filled { from { background-color: color-mix(in srgb, var(--accent) 14%, transparent); } }
+.creator-lock.is-filled > * { border-radius: 8px; animation: page-ai-filled 700ms var(--ease-out) backwards; }
+.creator-lock.is-filled > :nth-child(2) { animation-delay: 50ms; }
+.creator-lock.is-filled > :nth-child(3) { animation-delay: 100ms; }
+.creator-lock.is-filled > :nth-child(4) { animation-delay: 150ms; }
+.creator-lock.is-filled > :nth-child(n + 5) { animation-delay: 200ms; }
+
+/* ---- photo editor: one panel height, so switching tools never resizes it ---- */
+.photo-editor-panel { flex: 0 1 230px; height: 230px; }
+.photo-editor-failed { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 16px; text-align: center; }
+.photo-editor-failed p { margin: 0; color: var(--danger); }
+
+/* ---- presets ---- */
+.preset-toggle { min-width: 46px; justify-content: center; }
+
+/* ---- skills ---- */
+.skill-stream.is-fixed { height: min(260px, 32vh); }
+/* The editor grows out of the edge while the list makes room for it. */
+@keyframes motion-in-editor { from { flex-grow: 0; flex-basis: 0; padding-inline: 0; opacity: 0; } }
+@keyframes motion-out-editor { to { flex-grow: 0; flex-basis: 0; padding-inline: 0; opacity: 0; } }
+.skill-editor { animation: motion-in-editor var(--spring-base-t) var(--spring-base) backwards; }
+[data-leaving] .skill-editor { animation: motion-out-editor var(--dur-slow) var(--ease-out) forwards; }
+@media (max-width: 1100px) {
+  .skill-editor { animation: motion-in-fade var(--dur-base) var(--ease-out) backwards; }
+  [data-leaving] .skill-editor { animation: motion-out-fade var(--dur-base) var(--ease-out) forwards; }
+}
+
+/* ---- mind ---- */
+.mind-page > .soft-reveal { flex-shrink: 0; }
+.mind-tabs.m-pill { --ind-color: var(--ink); }
+.mind-tabs.m-pill .chip { transition: color var(--dur-base) var(--ease-out), border-color var(--ease-micro); }
+.mind-tabs.m-pill .chip.active { background: transparent; border-color: transparent; }
+.mind-inspector-body { display: flex; flex-direction: column; gap: 16px; }
+.mind-canvas-wrap { position: relative; }
+.mind-nomatch {
+  position: absolute; inset: 0; z-index: 1; pointer-events: none;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px;
+}
+.mind-nomatch > button { pointer-events: auto; }
+/* A quick fetch never flashes its own caption. */
+.mind-reading { animation: motion-in-fade var(--dur-base) var(--ease-out) 250ms backwards; }
+.viz-radar-readout { min-height: 2.9em; }
+
+@media (prefers-reduced-motion: reduce) {
+  .char-card.is-opening, .group-card-wrap .is-opening,
+  .char-card.is-removing, .creator-pool-card.is-removing, .skill-card.is-removing { scale: 1; }
+  .skill-editor { animation: motion-in-fade var(--dur-base) var(--ease-out) backwards; }
+  [data-leaving] .skill-editor { animation: motion-out-fade var(--dur-base) var(--ease-out) forwards; }
+  .creator-lock.is-filled > * { animation-delay: 0ms; }
+}
+
+/* mind.css makes the canvas static on narrow windows; the overlay still needs an anchor. */
+@media (max-width: 760px) { .mind-network .mind-canvas-wrap { position: relative; } }
+.memgraph-canvas:focus-visible { outline-offset: -2px; }
+
+/* ---- focus on fields that had none ---- */
+.member-add-search { transition: border-color var(--ease-micro); }
+.member-add-search:focus-within { border-bottom-color: var(--accent); }
+input.range:focus-visible::-moz-range-thumb { box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 45%, transparent); }
+
+/* ---- the lock screen fades away over the app it reveals ---- */
+[data-leaving] .vault-gate { position: fixed; inset: 0; z-index: 1000; }

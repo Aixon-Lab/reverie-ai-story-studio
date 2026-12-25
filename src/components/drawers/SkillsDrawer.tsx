@@ -8,10 +8,14 @@
  */
 import { useCallback, useEffect, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
+import { LayoutGroup, motion } from 'framer-motion';
 import type { ChatSkillState, Skill } from '@shared/skills/types';
 import { api } from '../../api';
 import { useApp } from '../../store';
 import { DrawerHeader } from './DrawerHost';
+import { SoftReveal } from '../SoftReveal';
+import { GlobeLoader } from '../GlobeLoader';
+import { spring } from '../../lib/motion';
 
 export function SkillsDrawer({ onClose }: { onClose: () => void }) {
   /**
@@ -31,26 +35,40 @@ export function SkillsDrawer({ onClose }: { onClose: () => void }) {
   const [skills, setSkills] = useState<Skill[]>([]);
   const [state, setState] = useState<ChatSkillState | null>(null);
   const [busy, setBusy] = useState(false);
+  const [phase, setPhase] = useState<'loading' | 'ready' | 'failed'>('loading');
+  const [error, setError] = useState('');
 
   const load = useCallback(async () => {
-    const list = await api.listSkills();
-    setSkills(list);
-    if (chatId) setState(await api.chatSkills(chatId));
+    setPhase('loading');
+    try {
+      const list = await api.listSkills();
+      if (chatId) setState(await api.chatSkills(chatId));
+      setSkills(list);
+      setPhase('ready');
+    } catch {
+      setPhase('failed');
+    }
   }, [chatId]);
 
-  useEffect(() => { void load().catch(console.error); }, [load]);
+  useEffect(() => { void load(); }, [load]);
 
   const cfg = settings?.skills;
   const off = cfg?.enabled === false || cfg?.selection === 'off';
 
-  async function pin(skillId: string, next: 'force' | 'mute' | 'clear') {
-    if (!chatId) return;
+  async function change(work: () => Promise<ChatSkillState>) {
     setBusy(true);
+    setError('');
     try {
-      setState(await api.pinChatSkill(chatId, skillId, next));
+      setState(await work());
+    } catch (err: any) {
+      setError(err?.message || 'That change did not save.');
     } finally {
       setBusy(false);
     }
+  }
+  async function pin(skillId: string, next: 'force' | 'mute' | 'clear') {
+    if (!chatId) return;
+    await change(() => api.pinChatSkill(chatId, skillId, next));
   }
 
   const armed = new Set((state?.active ?? []).map((a) => a.id));
@@ -84,6 +102,17 @@ export function SkillsDrawer({ onClose }: { onClose: () => void }) {
           <p className="t-caption t-faint">Open a chat to see and override what it is using.</p>
         )}
 
+        <SoftReveal show={!!error}><p className="t-caption drawer-error" role="alert">{error}</p></SoftReveal>
+
+        {phase === 'loading' && <p className="t-caption drawer-loading"><GlobeLoader size={14} /> Loading skills…</p>}
+        {phase === 'failed' && (
+          <p className="t-caption drawer-error" role="alert">
+            Could not load skills.
+            <button type="button" className="btn btn-ghost btn-sm" onClick={() => void load()}>Retry</button>
+          </p>
+        )}
+
+        <LayoutGroup>
         {!!live.length && (
           <>
             <p className="field-label">Loaded in this scene</p>
@@ -114,7 +143,9 @@ export function SkillsDrawer({ onClose }: { onClose: () => void }) {
           </>
         )}
 
-        {!skills.length && (
+        </LayoutGroup>
+
+        {phase === 'ready' && !skills.length && (
           <p className="t-caption t-faint">
             No skills yet. The Skills page can write one for you from a one-line idea.
           </p>
@@ -127,7 +158,7 @@ export function SkillsDrawer({ onClose }: { onClose: () => void }) {
           {chatId && !!armed.size && (
             <button
               className="btn btn-ghost btn-sm" disabled={busy}
-              onClick={async () => { setState(await api.clearChatSkills(chatId)); }}
+              onClick={() => void change(() => api.clearChatSkills(chatId))}
               title="Forget what the story armed. Pins and mutes stay."
             >
               Reset selection
@@ -160,7 +191,8 @@ function SkillRow({ skill, badge, forced, muted, busy, onForce, onMute }: {
   onMute: () => void;
 }) {
   return (
-    <div className="panel skill-row">
+    // One identity across both lists, so a pinned row travels rather than jumps.
+    <motion.div layoutId={`skill-${skill.id}`} layout="position" transition={spring.base} className="panel skill-row">
       <div className="skill-row-main">
         <span className="t-body">{skill.name}</span>
         <span className="t-caption t-faint">{skill.description}</span>
@@ -180,6 +212,6 @@ function SkillRow({ skill, badge, forced, muted, busy, onForce, onMute }: {
       >
         {muted ? 'Unmute' : 'Mute'}
       </button>
-    </div>
+    </motion.div>
   );
 }

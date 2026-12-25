@@ -1,5 +1,5 @@
 /** Shared state for the phone's apps: the phone itself, and how to draw a face. */
-import { createContext, useContext } from 'react';
+import { createContext, useCallback, useContext, useSyncExternalStore } from 'react';
 import type { PhoneView } from '@shared/phone';
 
 export interface Face { name: string; src?: string; hue: number; handle?: string }
@@ -15,6 +15,30 @@ export interface PhoneCtx {
   open: (route: PhoneRoute) => void;
   back: () => void;
   toast: (text: string) => void;
+  /** The phone is put down as a pill: nothing on it counts as seen. */
+  minimized: boolean;
+}
+
+/** Words typed (or a photo not yet sent) outlive the screen they were on. */
+const drafts = new Map<string, unknown>();
+const readers = new Set<() => void>();
+const changed = () => { for (const tell of readers) tell(); };
+const subscribe = (tell: () => void) => { readers.add(tell); return () => { readers.delete(tell); }; };
+
+export function clearDrafts(chatId: string) {
+  for (const key of drafts.keys()) if (key.startsWith(`${chatId}:`)) drafts.delete(key);
+  changed();
+}
+
+/** `empty` must be a stable value ('' or null). Every screen showing a draft sees it change,
+ *  so a send that finishes after its screen has gone still empties the box on the new one. */
+export function useDraft<T>(key: string, empty: T): [T, (next: T) => void] {
+  const value = useSyncExternalStore(subscribe, () => (drafts.has(key) ? drafts.get(key) as T : empty));
+  const set = useCallback((next: T) => {
+    if (next) drafts.set(key, next); else drafts.delete(key);
+    changed();
+  }, [key]);
+  return [value, set];
 }
 
 export type PhoneRoute =

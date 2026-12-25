@@ -1,5 +1,5 @@
 /** Multi floating 3:4 portraits — drag, corner-resize (locked ratio), double-click resets size. */
-import { useCallback, useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useApp, type PortraitFloatItem } from '../store';
 import {
   PORTRAIT_FRAME_H,
@@ -8,6 +8,18 @@ import {
   sizeFromWidth,
 } from '../lib/portraitFloat';
 import { IconClose } from './Icons';
+import { EASE_OUT, MS, SPRING_CURVE, reducedMotion } from '../lib/motion';
+
+/** Fade a window away, then really close it. */
+function leave(el: Element | null, close: () => void) {
+  if (!(el instanceof HTMLElement) || typeof el.animate !== 'function') return close();
+  el.inert = true;
+  const out = el.animate(
+    reducedMotion() ? [{ opacity: 1 }, { opacity: 0 }] : [{ opacity: 1, scale: 1 }, { opacity: 0, scale: 0.97 }],
+    { duration: MS.fast, easing: EASE_OUT, fill: 'forwards' },
+  );
+  void out.finished.then(close, close);
+}
 
 function FloatWindow({ item }: { item: PortraitFloatItem }) {
   const closePortrait = useApp((s) => s.closePortrait);
@@ -17,6 +29,8 @@ function FloatWindow({ item }: { item: PortraitFloatItem }) {
 
   const drag = useRef<{ ox: number; oy: number; sx: number; sy: number } | null>(null);
   const resize = useRef<{ ox: number; oy: number; sw: number } | null>(null);
+  const root = useRef<HTMLDivElement>(null);
+  const [broken, setBroken] = useState('');
 
   const w = item.w || PORTRAIT_FRAME_W;
   const h = item.h || PORTRAIT_FRAME_H;
@@ -24,6 +38,7 @@ function FloatWindow({ item }: { item: PortraitFloatItem }) {
   const onPointerDown = useCallback((e: React.PointerEvent) => {
     if ((e.target as HTMLElement).closest('[data-close]')) return;
     if ((e.target as HTMLElement).closest('[data-resize]')) return;
+    if (root.current) root.current.style.transition = '';
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
     drag.current = { ox: e.clientX, oy: e.clientY, sx: item.x, sy: item.y };
   }, [item.x, item.y]);
@@ -68,6 +83,11 @@ function FloatWindow({ item }: { item: PortraitFloatItem }) {
     if ((e.target as HTMLElement).closest('[data-resize]')) return;
     e.preventDefault();
     e.stopPropagation();
+    const el = root.current;
+    if (el && !reducedMotion()) {
+      el.style.transition = `width ${MS.quick}ms ${SPRING_CURVE}, height ${MS.quick}ms ${SPRING_CURVE}`;
+      window.setTimeout(() => { el.style.transition = ''; }, MS.quick);
+    }
     resizePortrait(item.id, PORTRAIT_FRAME_W, PORTRAIT_FRAME_H);
   }, [item.id, resizePortrait]);
 
@@ -97,7 +117,9 @@ function FloatWindow({ item }: { item: PortraitFloatItem }) {
 
   return (
     <div
-      className="portrait-float"
+      ref={root}
+      data-float-id={item.id}
+      className="portrait-float m-pop"
       style={{ left: item.x, top: item.y, width: w, height: h }}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
@@ -112,7 +134,7 @@ function FloatWindow({ item }: { item: PortraitFloatItem }) {
         data-close
         type="button"
         className="portrait-float-close"
-        onClick={(e) => { e.stopPropagation(); closePortrait(item.id); }}
+        onClick={(e) => { e.stopPropagation(); leave(root.current, () => closePortrait(item.id)); }}
         aria-label="Close portrait"
         title="Close"
       >
@@ -120,8 +142,8 @@ function FloatWindow({ item }: { item: PortraitFloatItem }) {
       </button>
       <span className="portrait-float-chip">{item.name}</span>
       <div className="portrait-float-body">
-        {item.src ? (
-          <img src={item.src} alt={item.name} draggable={false} />
+        {item.src && broken !== item.src ? (
+          <img src={item.src} alt={item.name} draggable={false} onError={() => setBroken(item.src ?? '')} />
         ) : (
           <div className="portrait-float-empty t-heading">{item.name.slice(0, 1)}</div>
         )}
@@ -151,7 +173,10 @@ export function PortraitFloat() {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         const last = useApp.getState().portraitFloats.at(-1);
-        if (last) useApp.getState().closePortrait(last.id);
+        if (last) {
+          const el = Array.from(document.querySelectorAll('[data-float-id]')).find((n) => n.getAttribute('data-float-id') === last.id);
+          leave(el ?? null, () => useApp.getState().closePortrait(last.id));
+        }
         else closeAllPortraits();
       }
     };

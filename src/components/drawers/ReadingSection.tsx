@@ -51,9 +51,9 @@ export function ReadingSection({ background }: { background: string }) {
   const slant = rules.find((r) => r.role === 'action')?.fontStyle ?? 'normal';
 
   const setLook = (patch: Partial<AppearanceSettings>) =>
-    void saveSettings({ appearance: { ...look, ...patch } });
+    void saveSettings((s) => ({ appearance: { ...s.appearance, ...patch } }));
   const setSlant = (fontStyle: MessageStyleRule['fontStyle']) =>
-    void saveSettings({ messageStyle: { rules: savedRules().map((r) => (r.role === 'action' ? { ...r, fontStyle } : r)) } });
+    void saveSettings(() => ({ messageStyle: { rules: savedRules().map((r) => (r.role === 'action' ? { ...r, fontStyle } : r)) } }));
 
   // Shown at once; saved when the hand stops, so dragging in the picker stays smooth.
   const paint = (colors: Record<string, string>) => {

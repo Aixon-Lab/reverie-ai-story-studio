@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { useApp } from '../store';
+import { fadeWhenLoaded } from './pageKit';
 
 type AvatarShape = 'square' | 'portrait';
 
@@ -41,9 +42,10 @@ export function Avatar({
   characterId?: string;
 }) {
   const openPortrait = useApp((s) => s.openPortrait);
-  const [broken, setBroken] = useState(false);
+  // The URL that failed, so a new one is tried again.
+  const [broken, setBroken] = useState<string>();
   const resolved = resolveAvatarUrl(src, characterId);
-  const showImg = !!resolved && !broken;
+  const showImg = !!resolved && broken !== resolved;
   const initials = name.split(/\s+/).map((w) => w[0]).filter(Boolean).slice(0, 2).join('').toUpperCase();
   const w = size;
   const h = shape === 'portrait' ? Math.round(size * (4 / 3)) : size;
@@ -55,11 +57,12 @@ export function Avatar({
   const style = { width: w, height: h, fontSize: size * 0.32, borderRadius: radius };
   const body = showImg ? (
     <img
+      ref={fadeWhenLoaded}
       src={resolved}
       alt=""
       draggable={false}
       style={{ width: '100%', height: '100%', objectFit: 'cover' }}
-      onError={() => setBroken(true)}
+      onError={() => setBroken(resolved)}
     />
   ) : (
     initials || '?'

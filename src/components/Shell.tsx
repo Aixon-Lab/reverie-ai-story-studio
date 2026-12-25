@@ -10,11 +10,12 @@ import { PortraitFloat } from './PortraitFloat';
 import { Pinboard } from './Pinboard';
 import { ReverieOrb } from './ReverieOrb';
 import { SoftReveal } from './SoftReveal';
+import { Presence } from './motion/Presence';
 import {
   IconApi, IconCast, IconFormat, IconHome, IconPreset, IconSettings, IconWorld,
 } from './Icons';
 import {
-  BookMarked, BookOpen, Brain, ChevronUp, Layers, Menu, Paintbrush, PenLine, Plus, ShieldCheck, Sparkles,
+  BookMarked, BookOpen, Brain, ChevronUp, Layers, Menu, Paintbrush, PenLine, Plus, Puzzle, ShieldCheck,
   SquareTerminal as TerminalIcon, X, Zap,
 } from 'lucide-react';
 import { BrandLogo } from './BrandLogo';
@@ -29,13 +30,17 @@ export function Shell({ children }: { children: ReactNode }) {
   const isMobile = useIsMobile();
   const location = useLocation();
   const [navOpen, setNavOpen] = useState(false);
+  const [loadError, setLoadError] = useState('');
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     if (loaded) return;
+    setLoadError('');
     loadAll().catch((err) => {
       console.error(err);
       if (isLayoutQa()) useApp.setState({ loaded: true });
+      else setLoadError(err?.message || 'The Reverie server did not answer.');
     });
-  }, [loaded, loadAll]);
+  }, [loaded, loadAll, attempt]);
 
   // Push appearance tokens so chat CSS can fine-tune the messages area
   useEffect(() => {
@@ -101,17 +106,23 @@ export function Shell({ children }: { children: ReactNode }) {
         <div className="shell-main">
           <TopBar isMobile={isMobile} navOpen={navOpen} onToggleNav={toggleNav} />
           <main className="shell-content">
-            {loaded ? children : <PageLoader label="Loading your world…" />}
+            {loaded ? children : loadError ? (
+              <div className="shell-load-error m-rise" role="alert">
+                <p className="t-heading">Your world did not load.</p>
+                <p className="t-caption">{loadError}</p>
+                <button type="button" className="btn btn-secondary btn-sm" onClick={() => setAttempt((n) => n + 1)}>Try again</button>
+              </div>
+            ) : <PageLoader label="Loading your world…" />}
           </main>
         </div>
-        {navOpen && (
+        <Presence>{navOpen && (
           <button
             type="button"
-            className="shell-nav-backdrop"
+            className="shell-nav-backdrop m-scrim"
             aria-label="Close menu"
             onClick={() => setNavOpen(false)}
           />
-        )}
+        )}</Presence>
       </div>
       <PortraitFloat />
       <ReverieOrb />
@@ -153,7 +164,7 @@ const DRAWER_MORE: {
   {
     id: 'skills',
     label: 'Skills',
-    Icon: ({ size }: { size?: number }) => <Sparkles size={size ?? 20} strokeWidth={1.75} />,
+    Icon: ({ size }: { size?: number }) => <Puzzle size={size ?? 20} strokeWidth={1.75} />,
   },
   {
     id: 'security',
@@ -235,14 +246,32 @@ function LeftRail({ isMobile, navOpen, onClose }: { isMobile: boolean; navOpen: 
     return undefined;
   }
 
+  const [railError, setRailError] = useState('');
+  const creating = useRef(false);
   async function newChatWith(characterId?: string, groupId?: string, title?: string) {
-    const chat = await api.createChat({ characterId, groupId, title: title ?? 'New chat' });
-    await refreshChats();
-    setPicking(false);
-    setNewPopupOpen(false);
-    setNewPopupQ('');
-    nav(`/chat/${chat.id}`);
+    if (creating.current) return;
+    creating.current = true;
+    setRailError('');
+    try {
+      const chat = await api.createChat({ characterId, groupId, title: title ?? 'New chat' });
+      await refreshChats();
+      setPicking(false);
+      setNewPopupOpen(false);
+      setNewPopupQ('');
+      nav(`/chat/${chat.id}`);
+    } catch (err: any) {
+      setRailError(err?.message || 'Could not start that chat.');
+    } finally {
+      creating.current = false;
+    }
   }
+
+  useEffect(() => {
+    if (!picking) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setPicking(false); };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [picking]);
 
   const popupPool = useMemo(() => {
     const q = newPopupQ.trim().toLowerCase();
@@ -272,8 +301,8 @@ function LeftRail({ isMobile, navOpen, onClose }: { isMobile: boolean; navOpen: 
           >
             <Plus size={18} strokeWidth={2.25} />
           </button>
-          {newPopupOpen && (
-            <div className="rail-new-popup" role="dialog" aria-label="Start a new chat">
+          <Presence>{newPopupOpen && (
+            <div className="rail-new-popup m-pop m-pop-tl" role="dialog" aria-label="Start a new chat">
               <div className="rail-new-popup-head">
                 <p className="field-label" style={{ marginBottom: 6 }}>Start with…</p>
                 <input
@@ -322,9 +351,10 @@ function LeftRail({ isMobile, navOpen, onClose }: { isMobile: boolean; navOpen: 
                 {!popupPool.gs.length && !popupPool.cs.length && (
                   <p className="t-caption" style={{ padding: 12 }}>No matches.</p>
                 )}
+                {railError && <p className="rail-error" role="alert">{railError}</p>}
               </div>
             </div>
-          )}
+          )}</Presence>
         </div>
         <div className="left-rail-scroll" style={{ alignItems: 'center' }}>
           {filtered.slice(0, 12).map((c) => (
@@ -367,8 +397,8 @@ function LeftRail({ isMobile, navOpen, onClose }: { isMobile: boolean; navOpen: 
             >
               <Layers size={20} strokeWidth={1.6} />
             </button>
-            {moreOpen && (
-              <div className="rail-more-popup rail-more-popup-right" role="menu">
+            <Presence>{moreOpen && (
+              <div className="rail-more-popup rail-more-popup-right m-pop m-pop-bl" role="menu">
                 <NavLink
                   to="/creator"
                   role="menuitem"
@@ -403,7 +433,7 @@ function LeftRail({ isMobile, navOpen, onClose }: { isMobile: boolean; navOpen: 
                   </button>
                 ))}
               </div>
-            )}
+            )}</Presence>
           </div>
         </nav>
       </aside>
@@ -487,8 +517,12 @@ function LeftRail({ isMobile, navOpen, onClose }: { isMobile: boolean; navOpen: 
         </div>
       </SoftReveal>
 
+      <SoftReveal show={!!railError}>
+        <p className="rail-error" role="alert">{railError}</p>
+      </SoftReveal>
+
       <div style={{ padding: '0 12px 8px' }}>
-        <input className="input" placeholder="Search chats…" value={search} onChange={(e) => setSearch(e.target.value)} />
+        <input className="input" aria-label="Search chats" placeholder="Search chats…" value={search} onChange={(e) => setSearch(e.target.value)} />
       </div>
 
       <div className="left-rail-scroll" style={{ padding: '0 8px' }}>
@@ -513,14 +547,19 @@ function LeftRail({ isMobile, navOpen, onClose }: { isMobile: boolean; navOpen: 
                 danger: true,
               });
               if (!ok) return;
-              await api.deleteChat(c.id);
-              await refreshChats();
-              if (wasGroup) await refreshGroups();
-              if (chatId === c.id) nav('/');
+              setRailError('');
+              try {
+                await api.deleteChat(c.id);
+                await refreshChats();
+                if (wasGroup) await refreshGroups();
+                if (chatId === c.id) nav('/');
+              } catch (err: any) {
+                setRailError(err?.message || 'Could not delete that chat.');
+              }
             }}
           />
         ))}
-        {!filtered.length && <p className="t-caption" style={{ padding: 12 }}>No chats yet — start one above.</p>}
+        {!filtered.length && <p className="t-caption" style={{ padding: 12 }}>{search ? `No chats match “${search}”.` : 'No chats yet — start one above.'}</p>}
       </div>
 
       <nav className="left-rail-nav">
@@ -562,8 +601,8 @@ function LeftRail({ isMobile, navOpen, onClose }: { isMobile: boolean; navOpen: 
             <span className="rail-more-trigger-label">More</span>
             <ChevronUp size={14} className={`rail-more-chevron${moreOpen ? ' is-open' : ''}`} />
           </button>
-          {moreOpen && (
-            <div className="rail-more-popup" role="menu" aria-label="More tools">
+          <Presence>{moreOpen && (
+            <div className="rail-more-popup m-pop m-pop-bl" role="menu" aria-label="More tools">
               <NavLink
                 to="/creator"
                 role="menuitem"
@@ -598,7 +637,7 @@ function LeftRail({ isMobile, navOpen, onClose }: { isMobile: boolean; navOpen: 
                 </button>
               ))}
             </div>
-          )}
+          )}</Presence>
         </div>
       </nav>
     </aside>
@@ -609,7 +648,14 @@ function RailRow({ label, sub, avatar, onClick, onDelete, active }: {
   label: string; sub?: string; avatar?: string; onClick: () => void; onDelete?: () => void; active?: boolean;
 }) {
   return (
-    <div className="rail-row" data-active={active || undefined} onClick={onClick}>
+    <div
+      className="rail-row"
+      data-active={active || undefined}
+      role="button"
+      tabIndex={0}
+      onClick={onClick}
+      onKeyDown={(e) => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); onClick(); } }}
+    >
       <Avatar src={avatar} name={label} size={36} interactive={false} />
       <div className="rail-row-meta">
         <div className="rail-row-label">{label}</div>

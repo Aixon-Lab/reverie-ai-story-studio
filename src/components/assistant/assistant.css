@@ -115,3 +115,24 @@
   .ra-wait, .msg-frame.is-changed { animation: none; }
   .chat-page { transition: none; }
 }
+
+/* ---------- motion and states ---------- */
+.ra-find:focus-within { border-bottom-color: var(--accent); color: var(--ink-muted); }
+.ra-row-open:focus-visible { outline-offset: -2px; }
+.ra-row-tools, .ra-sure { animation: motion-in-fade var(--dur-base) var(--ease-out) backwards; }
+.ra-wait { display: flex; align-items: center; gap: 8px; }
+.ra-context:empty { display: none; }
+.ra-opening { display: flex; flex-direction: column; gap: 10px; }
+.ra-opening i { display: block; height: 12px; width: 72%; border-radius: 6px; background: var(--surface-glass-hover); animation: ra-wait 1.6s ease-in-out infinite; }
+.ra-opening i:first-child { width: 46%; align-self: flex-end; height: 28px; border-radius: 14px; }
+.ra-opening i:last-child { width: 58%; }
+.ra-in-list { animation: ra-in-left var(--spring-base-t) var(--spring-base) backwards; }
+.ra-in-main { animation: ra-in-right var(--spring-base-t) var(--spring-base) backwards; }
+.ra-body { overflow: hidden; }
+@keyframes ra-in-left { from { opacity: 0; translate: -24px 0; } }
+@keyframes ra-in-right { from { opacity: 0; translate: 24px 0; } }
+@media (prefers-reduced-motion: reduce) {
+  .ra-in-list, .ra-in-main { animation-name: motion-in-fade; }
+  .ra-opening i { animation: none; }
+}
+.ra-context { display: flow-root; }

@@ -3,6 +3,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type 
 import { createPortal } from 'react-dom';
 import { Clock } from 'lucide-react';
 import type { SkipSpan } from '@shared/world/clock';
+import { Presence } from '../motion/Presence';
 import './world.css';
 
 const SPANS: { id: SkipSpan; label: string }[] = [
@@ -93,8 +94,8 @@ export function PassTime({ disabled, onPass }: { disabled: boolean; onPass: (spa
         <Clock size={15} aria-hidden />
         <span className="composer-tool-label">Pass time</span>
       </button>
-      {open && !disabled && createPortal(
-        <div ref={menu} id={menuId} className="composer-more-menu pass-time-menu" role="menu" aria-label="Pass time"
+      {createPortal(
+        <Presence>{open && !disabled && <div ref={menu} id={menuId} className="composer-more-menu pass-time-menu m-pop m-pop-bl" role="menu" aria-label="Pass time"
           style={{ ...spot, width: MENU_WIDTH }} onKeyDown={onMenuKey}>
           {SPANS.map((s) => (
             <button key={s.id} type="button" role="menuitem" tabIndex={-1} className="composer-more-item pass-time-item"
@@ -102,7 +103,7 @@ export function PassTime({ disabled, onPass }: { disabled: boolean; onPass: (spa
               {s.label}
             </button>
           ))}
-        </div>,
+        </div>}</Presence>,
         document.body,
       )}
     </>

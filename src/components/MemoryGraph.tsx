@@ -19,6 +19,8 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { BrainGraphEdge, BrainGraphNode } from '../api';
+import { Presence } from './motion/Presence';
+import { reducedMotion } from '../lib/motion';
 
 export interface MemoryGraphProps {
   nodes: BrainGraphNode[];
@@ -72,7 +74,7 @@ function hashUnit(s: string, salt: number): number {
   return ((h >>> 0) % 100000) / 100000;
 }
 
-function buildSim(nodes: BrainGraphNode[], edges: BrainGraphEdge[], mode: '2d' | '3d'): Sim {
+function buildSim(nodes: BrainGraphNode[], edges: BrainGraphEdge[]): Sim {
   const ids = nodes.map((n) => n.id);
   const index = new Map(ids.map((id, i) => [id, i]));
   const n = ids.length;
@@ -93,7 +95,8 @@ function buildSim(nodes: BrainGraphNode[], edges: BrainGraphEdge[], mode: '2d' |
     const rad = 120 + hashUnit(node.id, 3) * 260;
     sim.x[i] = Math.cos(a) * Math.sin(b) * rad;
     sim.y[i] = Math.cos(b) * rad;
-    sim.z[i] = mode === '3d' ? Math.sin(a) * Math.sin(b) * rad : 0;
+    // Depth is kept in 2D too (and ignored), so switching back is not flat.
+    sim.z[i] = Math.sin(a) * Math.sin(b) * rad;
     sim.r[i] = radiusFor(node);
   });
 
@@ -202,7 +205,7 @@ function step(sim: Sim, mode: '2d' | '3d'): void {
     sim.vx[i] -= sim.x[i] * CENTER_PULL;
     sim.vy[i] -= sim.y[i] * CENTER_PULL;
     if (dim === 3) sim.vz[i] -= sim.z[i] * CENTER_PULL;
-    else { sim.z[i] *= 0.85; sim.vz[i] = 0; }
+    else sim.vz[i] = 0;
 
     sim.vx[i] *= damp; sim.vy[i] *= damp; sim.vz[i] *= damp;
     // Cap velocity — a single frame must never fling a node across the canvas.
@@ -229,6 +232,10 @@ export function MemoryGraph({
   const dragRef = useRef<{ x: number; y: number; button: number } | null>(null);
   const [hover, setHover] = useState<{ node: BrainGraphNode; x: number; y: number } | null>(null);
   const projectedRef = useRef<{ id: string; sx: number; sy: number; sr: number; depth: number }[]>([]);
+  /** 0 flat … 1 deep: eased, so 2D and 3D turn into each other. */
+  const depthRef = useRef(mode === '3d' ? 1 : 0);
+  /** Per node and link brightness, eased towards the selection. */
+  const focusRef = useRef(new Map<string, number>());
 
   const visible = useMemo(
     () => (showForgotten ? nodes : nodes.filter((n) => n.status !== 'dormant')),
@@ -249,12 +256,15 @@ export function MemoryGraph({
 
   // Rebuild the simulation only when the node/edge set actually changes.
   const topologyKey = useMemo(
-    () => `${mode}:${visible.map((n) => n.id).join(',')}|${edges.length}`,
-    [mode, visible, edges.length],
+    () => `${visible.map((n) => n.id).join(',')}|${edges.length}`,
+    [visible, edges.length],
   );
   useEffect(() => {
+    if (simRef.current) simRef.current.alpha = Math.max(simRef.current.alpha, 0.6);
+  }, [mode]);
+  useEffect(() => {
     const prev = simRef.current;
-    const next = buildSim(visible, edges.filter((e) => byId.has(e.from) && byId.has(e.to)), mode);
+    const next = buildSim(visible, edges.filter((e) => byId.has(e.from) && byId.has(e.to)));
     // Carry over positions for nodes that already existed, so adding a memory
     // does not scramble the whole map the user was reading.
     if (prev) {
@@ -285,23 +295,38 @@ export function MemoryGraph({
     ctx.clearRect(0, 0, w, h);
 
     const view = viewRef.current;
-    if (mode === '3d' && view.spin && !dragRef.current) view.yaw += 0.0022;
+    const still = reducedMotion();
+    if (mode === '3d' && view.spin && !still && !dragRef.current) view.yaw += 0.0022;
+
+    const target = mode === '3d' ? 1 : 0;
+    depthRef.current = still || Math.abs(target - depthRef.current) < 0.002
+      ? target
+      : depthRef.current + (target - depthRef.current) * 0.12;
+    const deep = depthRef.current;
+    const ease = (key: string, to: number) => {
+      const from = focusRef.current.get(key) ?? to;
+      const next = still || Math.abs(to - from) < 0.01 ? to : from + (to - from) * 0.2;
+      focusRef.current.set(key, next);
+      return next;
+    };
 
     const cx = w / 2 + view.panX;
     const cy = h / 2 + view.panY;
-    const cosY = Math.cos(view.yaw), sinY = Math.sin(view.yaw);
-    const cosP = Math.cos(view.pitch), sinP = Math.sin(view.pitch);
+    // Wrapped, so a long spin does not unwind all at once on the way to 2D.
+    const yaw = Math.atan2(Math.sin(view.yaw), Math.cos(view.yaw)) * deep;
+    const cosY = Math.cos(yaw), sinY = Math.sin(yaw);
+    const cosP = Math.cos(view.pitch * deep), sinP = Math.sin(view.pitch * deep);
     const focal = 900;
     // Spread the cloud to fill the canvas, whatever its size; the wheel zooms from there.
     let reach = 1;
-    for (let i = 0; i < sim.ids.length; i++) reach = Math.max(reach, Math.hypot(sim.x[i], sim.y[i], mode === '3d' ? sim.z[i] : 0));
+    for (let i = 0; i < sim.ids.length; i++) reach = Math.max(reach, Math.hypot(sim.x[i], sim.y[i], sim.z[i] * deep));
     const room = Math.max(60, Math.min(w, h) / 2 - 36);
-    const wanted = Math.max(0.3, Math.min(3.2, room / (reach * (mode === '3d' ? focal / (focal + 400) : 1))));
+    const wanted = Math.max(0.3, Math.min(3.2, room / (reach * (1 + (focal / (focal + 400) - 1) * deep))));
     view.fit = view.fit ? view.fit + (wanted - view.fit) * 0.06 : wanted;
 
     const project = (i: number) => {
-      let x = sim.x[i], y = sim.y[i], z = sim.z[i];
-      if (mode === '3d') {
+      let x = sim.x[i], y = sim.y[i], z = sim.z[i] * deep;
+      if (deep > 0) {
         const x1 = x * cosY + z * sinY;
         const z1 = -x * sinY + z * cosY;
         const y1 = y * cosP - z1 * sinP;
@@ -310,7 +335,7 @@ export function MemoryGraph({
       } else {
         z = 0;
       }
-      const scale = mode === '3d' ? (focal / (focal + z + 400)) * view.zoom : view.zoom;
+      const scale = (1 + (focal / (focal + z + 400) - 1) * deep) * view.zoom;
       return { sx: cx + x * scale * view.fit, sy: cy + y * scale * view.fit, scale, depth: z };
     };
 
@@ -326,7 +351,7 @@ export function MemoryGraph({
       const dim = (nodeA.status === 'dormant' ? 0.3 : 1) * (nodeB.status === 'dormant' ? 0.3 : 1);
       const focused = !selectedId
         || sim.ids[l.a] === selectedId || sim.ids[l.b] === selectedId;
-      const alpha = (0.10 + l.w * 0.32) * dim * (focused ? 1 : 0.18);
+      const alpha = (0.10 + l.w * 0.32) * dim * ease(`${sim.ids[l.a]}>${sim.ids[l.b]}`, focused ? 1 : 0.18);
       if (alpha < 0.02) continue;
       ctx.strokeStyle = hexWithAlpha(EDGE_COLORS[l.kind] ?? '#6b7686', alpha);
       ctx.lineWidth = Math.max(0.5, l.w * 1.9 * ((a.scale + b.scale) / 2));
@@ -352,7 +377,7 @@ export function MemoryGraph({
       const isNeighbor = neighborIds.has(node.id);
       const isHighlighted = highlight.has(node.id);
       const dimmed = !!selectedId && !isSelected && !isNeighbor;
-      let alpha = alphaFor(node) * (dimmed ? 0.2 : 1);
+      let alpha = alphaFor(node) * ease(node.id, dimmed ? 0.2 : 1);
       if (mode === '3d') alpha *= 0.55 + 0.45 * Math.max(0, Math.min(1, p.scale));
 
       // Permanent memories carry a halo — identity and pins never fade.
@@ -368,7 +393,7 @@ export function MemoryGraph({
 
       // Trauma pulses — it is never quite at rest.
       if (node.intrusive && !dimmed) {
-        const pulse = 0.5 + 0.5 * Math.sin(t * 2.4 + i);
+        const pulse = still ? 0.5 : 0.5 + 0.5 * Math.sin(t * 2.4 + i);
         const g = ctx.createRadialGradient(p.sx, p.sy, r * 0.4, p.sx, p.sy, r * (2.6 + pulse * 1.6));
         g.addColorStop(0, hexWithAlpha('#e2506a', (0.22 + pulse * 0.20) * alpha));
         g.addColorStop(1, 'rgba(0,0,0,0)');
@@ -477,6 +502,18 @@ export function MemoryGraph({
       <canvas
         ref={canvasRef}
         className="memgraph-canvas"
+        tabIndex={0}
+        role="application"
+        aria-label={`Memory network, ${visible.length} memories. Arrow keys open each in turn, Escape closes.`}
+        onKeyDown={(e) => {
+          const step = e.key === 'ArrowRight' || e.key === 'ArrowDown' ? 1 : e.key === 'ArrowLeft' || e.key === 'ArrowUp' ? -1 : 0;
+          if (e.key === 'Escape') onSelect?.(null);
+          else if (step && visible.length) {
+            const at = visible.findIndex((n) => n.id === selectedId);
+            onSelect?.(visible[at < 0 ? 0 : (at + step + visible.length) % visible.length].id);
+          } else return;
+          e.preventDefault();
+        }}
         onPointerDown={(e) => {
           (e.target as HTMLElement).setPointerCapture?.(e.pointerId);
           dragRef.current = { x: e.clientX, y: e.clientY, button: e.button };
@@ -519,9 +556,9 @@ export function MemoryGraph({
         }}
         onContextMenu={(e) => e.preventDefault()}
       />
-      {hover && (
+      <Presence>{hover && (
         <div
-          className="memgraph-tip"
+          className="memgraph-tip m-fade"
           style={{
             left: Math.min(hover.x + 14, (canvasRef.current?.clientWidth ?? 400) - 260),
             top: Math.max(8, hover.y - 10),
@@ -537,7 +574,7 @@ export function MemoryGraph({
             {hover.node.emotion} · recall {(hover.node.probability * 100).toFixed(0)}% · {hover.node.health.label}
           </div>
         </div>
-      )}
+      )}</Presence>
       <div className="memgraph-hint">
         {mode === '3d' ? 'Drag to orbit · right-drag to pan · scroll to zoom' : 'Drag to pan · scroll to zoom'}
       </div>

@@ -1,6 +1,6 @@
 /** Chat — solo & group. Streaming, AI Turn Director, play-as, in-place swipes,
  *  animated right rail (Members / Samplers / Inspector / Director / Author). */
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent as ReactDragEvent } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent as ReactDragEvent, type InputHTMLAttributes, type ReactNode } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { useNavigate, useParams } from 'react-router-dom';
 import type { CharacterCard, ChatMessage, ChatMeta, DirectorState, Group, Persona, TimelineGraphNode, TimelineState } from '@shared/types';
@@ -32,7 +32,7 @@ import type { QuickReply } from '@shared/types';
 import {
   BookOpen, Brain, CaseSensitive, Check, ChevronDown, ChevronUp, Download, EyeOff, GitBranch, GitFork,
   MessageSquareQuote, MoreHorizontal, PanelRight, PenLine, Save, SkipForward, SpellCheck,
-  Trash2, Undo2, UserRound, Asterisk, X, Smartphone, Earth, Tag as TagIcon,
+  Trash2, TriangleAlert, Undo2, UserRound, Asterisk, X, Smartphone, Earth, Tag as TagIcon,
 } from 'lucide-react';
 import { useIsMobile } from '../lib/useMediaQuery';
 import { FormattedMessage } from '../components/FormattedMessage';
@@ -58,7 +58,12 @@ import {
   clampDraftLength,
   type DraftLength,
 } from '@shared/engine/agents';
-import { useConfirm } from '../components/ConfirmDialog';
+import { useConfirm, usePrompt } from '../components/ConfirmDialog';
+import { Presence } from '../components/motion/Presence';
+import { AiGlyph } from '../components/motion/AiGlyph';
+import { useSlidingIndicator } from '../components/motion/useSlidingIndicator';
+import { useMergedSave } from '../lib/useMergedSave';
+import { EASE_OUT, MS, SPRING_CURVE, collapse, fade, reducedMotion, spring } from '../lib/motion';
 
 type CapsMode = 'normal' | 'sentences' | 'words';
 
@@ -143,14 +148,64 @@ const RAIL_LABEL: Record<RailTab, string> = {
 
 /** Wide enough for seven rail tabs (World…Timeline) without cutting their labels. */
 const RAIL_WIDTH = 448;
-const RAIL_EASE = [0.22, 1, 0.36, 1] as const;
 /** Composer grows from one line up to this, then scrolls. */
 const COMPOSER_MAX_H = 160;
+
+/** Composer menus grow from their trigger and leave faster than they arrived. */
+const MENU_UP = {
+  initial: { opacity: 0, y: 8, scale: 0.96 },
+  animate: { opacity: 1, y: 0, scale: 1 },
+  exit: { opacity: 0, y: 6, scale: 0.98, transition: fade.fast },
+  transition: spring.quick,
+} as const;
+
+const rowEl = (id: string) => document.querySelector<HTMLElement>(`[data-msg-id="${id}"]`);
+
+/** A deleted row closes its space (and the thread gap) before it leaves. */
+function collapseRow(id: string): Promise<void> {
+  const el = rowEl(id);
+  if (!el || typeof el.animate !== 'function' || reducedMotion()) return Promise.resolve();
+  el.inert = true;
+  const gap = el.parentElement ? parseFloat(getComputedStyle(el.parentElement).rowGap) || 0 : 0;
+  const closing = el.animate(
+    [
+      { height: `${el.offsetHeight}px`, opacity: 1, overflow: 'clip', marginBottom: '0px' },
+      { height: '0px', minHeight: '0px', paddingTop: '0px', paddingBottom: '0px', opacity: 0, overflow: 'clip', marginBottom: `${-gap}px` },
+    ],
+    { duration: MS.slow, easing: EASE_OUT, fill: 'forwards' },
+  );
+  return closing.finished.then(() => {}, () => {});
+}
+
+/** "Provider error 500: {json}" reads as the sentence inside it. */
+function readableError(raw: string): string {
+  const at = raw.indexOf('{');
+  if (at < 0) return raw;
+  try {
+    const body = JSON.parse(raw.slice(at));
+    const message = body?.error?.message ?? body?.error ?? body?.message;
+    return typeof message === 'string' ? `${raw.slice(0, at)}${message}` : raw;
+  } catch {
+    return raw;
+  }
+}
+
+/** A failed turn, remembered so the banner can offer to run it again. */
+interface Retry {
+  error: string;
+  mode: 'new' | 'swipe' | 'continue' | 'load';
+  speakerId?: string;
+  narrator?: boolean;
+  targetId?: string;
+}
 
 export function ChatPage() {
   const { chatId } = useParams<{ chatId: string }>();
   const nav = useNavigate();
   const confirm = useConfirm();
+  const ask = usePrompt();
+  const railTabs = useSlidingIndicator();
+  const asRing = useSlidingIndicator();
   const setInspector = useApp((s) => s.setInspector);
   const setDrawer = useApp((s) => s.setDrawer);
   const inspector = useApp((s) => (chatId ? s.inspector[chatId] : undefined));
@@ -172,6 +227,9 @@ export function ChatPage() {
   const [streaming, setStreaming] = useState<StreamingMsg | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  /** The chat itself could not be opened: a page state, not a banner. */
+  const [loadError, setLoadError] = useState('');
+  const [retry, setRetry] = useState<Retry | null>(null);
   /** Skills the last generated turn was actually given, from the SSE stream. */
   const [turnSkills, setTurnSkills] = useState<{ id: string; name: string; level: string }[]>([]);
   const [rail, setRail] = useState<RailTab | null>(null);
@@ -184,7 +242,28 @@ export function ChatPage() {
   const [editing, setEditing] = useState<string | null>(null);
   const [editText, setEditText] = useState('');
   const [styleBusy, setStyleBusy] = useState(false);
-  const [slashNote, setSlashNote] = useState('');
+  /** One status line above the composer. A newer note always outlives an older timer. */
+  const [note, setNote] = useState<{ text: string; tone: 'info' | 'danger' } | null>(null);
+  const noteTimer = useRef(0);
+  const say = useCallback((text: string, ms = 0, tone: 'info' | 'danger' = 'info') => {
+    window.clearTimeout(noteTimer.current);
+    setNote(text ? { text, tone } : null);
+    if (text && ms) noteTimer.current = window.setTimeout(() => setNote(null), ms);
+  }, []);
+  const unsay = (text: string) => setNote((cur) => (cur?.text === text ? null : cur));
+  useEffect(() => () => window.clearTimeout(noteTimer.current), []);
+  const [savingTitle, setSavingTitle] = useState(false);
+  const [savingEdit, setSavingEdit] = useState<string | null>(null);
+  const [editError, setEditError] = useState('');
+  const [pendingMembers, setPendingMembers] = useState<string[]>([]);
+  const memberBusyRef = useRef(false);
+  const deletingRef = useRef(new Set<string>());
+  const deletingChatRef = useRef(false);
+  const swipingRef = useRef(false);
+  const chatIdRef = useRef(chatId);
+  const headerTools = useRef<HTMLDivElement>(null);
+  const headerToolsWereOpen = useRef(false);
+  chatIdRef.current = chatId;
   const [quickReplies, setQuickReplies] = useState<QuickReply[]>([]);
   const [dirOpen, setDirOpen] = useState(false);
   /** Write-me draft: AI fills the composer; accept / decline / regen without sending yet */
@@ -312,6 +391,63 @@ export function ChatPage() {
   const refreshGroups = useApp((s) => s.refreshGroups);
   const refreshCharacters = useApp((s) => s.refreshCharacters);
   const becomeCharacter = useApp((s) => s.becomeCharacter);
+  const saveTyped = useMergedSave<Partial<Group>>(async (patch) => {
+    if (!group) return;
+    try {
+      await api.updateGroup(group.id, patch);
+    } catch (err: any) {
+      setError(`Member settings were not saved: ${err?.message ?? 'no connection'}. Your text is still here; edit it again to retry.`);
+    }
+  });
+
+  /**
+   * Rows that change height once (editor open or close, a different variant)
+   * glide from the old height to the new one. Captured just before the state
+   * change and played after it commits. Never used on streaming text.
+   */
+  const glideRef = useRef<{ id: string; from: number; dir: number } | null>(null);
+  // The phone's overflow menu loses its styling the moment it closes, so an inert
+  // copy of it does the leaving while the real one is already shut.
+  useLayoutEffect(() => {
+    const menu = headerTools.current;
+    const closing = headerToolsWereOpen.current && !headerMoreOpen;
+    headerToolsWereOpen.current = headerMoreOpen;
+    if (!closing || !menu || typeof menu.animate !== 'function' || reducedMotion()) return;
+    const copy = menu.cloneNode(true) as HTMLDivElement;
+    copy.classList.add('is-open');
+    copy.inert = true;
+    copy.setAttribute('aria-hidden', 'true');
+    copy.style.animation = 'none';
+    menu.after(copy);
+    if (getComputedStyle(copy).position !== 'absolute') { copy.remove(); return; }
+    const done = () => copy.remove();
+    copy.animate([{ opacity: 1, scale: '1' }, { opacity: 0, scale: '0.98' }], { duration: MS.fast, easing: EASE_OUT, fill: 'forwards' })
+      .finished.then(done, done);
+  }, [headerMoreOpen]);
+  function glideRow(id: string, dir = 0) {
+    const el = rowEl(id);
+    if (el) glideRef.current = { id, from: el.offsetHeight, dir };
+  }
+  useLayoutEffect(() => {
+    const g = glideRef.current;
+    if (!g) return;
+    glideRef.current = null;
+    const el = rowEl(g.id);
+    if (!el || typeof el.animate !== 'function' || reducedMotion()) return;
+    const to = el.offsetHeight;
+    if (Math.abs(to - g.from) >= 2) {
+      el.animate(
+        [{ height: `${g.from}px`, overflow: 'clip' }, { height: `${to}px`, overflow: 'clip' }],
+        { duration: MS.quick, easing: SPRING_CURVE },
+      );
+    }
+    if (g.dir) {
+      el.querySelector('[data-msg-body]')?.animate(
+        [{ opacity: 0, translate: `${g.dir * 10}px 0` }, { opacity: 1, translate: '0 0' }],
+        { duration: MS.base, easing: EASE_OUT },
+      );
+    }
+  });
 
   function insertStyle(role: 'dialogue' | 'action') {
     const rules = ensureForcedMessageStyle(settings?.messageStyle).rules;
@@ -353,8 +489,7 @@ export function ChatPage() {
 
     const source = input;
     if (!source.trim()) {
-      setSlashNote('Write something first — this fixes your spelling and grammar, it does not write for you.');
-      window.setTimeout(() => setSlashNote((cur) => (cur.startsWith('Write something first') ? '' : cur)), 3500);
+      say('Write something first — this fixes your spelling and grammar, it does not write for you.', 3500);
       return;
     }
 
@@ -365,8 +500,7 @@ export function ChatPage() {
       if (!fixed || fixed === source.trim()) {
         // Nothing to correct is a success, not an error — say so and leave it alone.
         setProofread({ busy: false, undo: null });
-        setSlashNote('Nothing to fix — that already reads clean.');
-        window.setTimeout(() => setSlashNote((cur) => (cur.startsWith('Nothing to fix') ? '' : cur)), 2500);
+        say('Nothing to fix — that already reads clean.', 2500);
         return;
       }
       // Caps mode is a display transform over the natural text; the correction
@@ -568,7 +702,10 @@ export function ChatPage() {
     if (!chatId) return;
     const seq = ++loadSeqRef.current;
     const current = () => loadSeqRef.current === seq;
+    let opened = false;
     setError('');
+    setLoadError('');
+    setRetry(null);
     /**
      * A different conversation is a clean slate.
      *
@@ -580,7 +717,10 @@ export function ChatPage() {
     setGroup(null); setSoloChar(null); setAwaitingUser(true); setDirectorDeciding(false);
     setMessages([]); setMembers([]); setStreaming(null); setBusy(false);
     setInput(''); setWriteDraft(null); setEditing(null); setEditText('');
-    setSlashNote(''); setGenesis(null); setTimeline(null); setTimelineGraph([]);
+    say(''); setGenesis(null);
+    // A draft left open here would otherwise be accepted into the next chat.
+    setImpDraft(null); setNarDraft(null); setImpPickOpen(false);
+    setEditingTitle(false); setSavingTitle(false); setEditError(''); setTurnSkills([]); setTimeline(null); setTimelineGraph([]);
     setSelectedTimelineMsgId(null); setTimelineForkFilterMsgId(null);
     setProofread({ busy: false, undo: null });
     autoTurnsRef.current = 0;
@@ -595,6 +735,7 @@ export function ChatPage() {
       ]);
       if (!current()) return;
       const { meta, messages, timeline: tl, graph } = chat as typeof chat & { timeline?: TimelineState; graph?: TimelineGraphNode[] };
+      opened = true;
       setMeta(meta);
       setMessages(messages);
       if (tl) setTimeline(tl);
@@ -643,9 +784,15 @@ export function ChatPage() {
         setSoloChar(allChars.find((c) => c.id === meta.characterId) ?? null);
       }
     } catch (err: any) {
-      if (current()) setError(err.message);
+      if (!current()) return;
+      const reason = err?.message || 'The server did not answer.';
+      if (!opened) setLoadError(reason);
+      else {
+        setError(reason);
+        setRetry({ error: reason, mode: 'load' });
+      }
     }
-  }, [chatId, refreshGroups]);
+  }, [chatId, refreshGroups, say]);
   useEffect(() => { void load(); }, [load]);
 
   // Leaving the chat ends its turns — a chained scene must not keep generating
@@ -786,6 +933,30 @@ export function ChatPage() {
       if (scrollRafRef.current) cancelAnimationFrame(scrollRafRef.current);
     };
   }, [messages, streaming, streaming?.text, scrollToBottomIfPinned]);
+
+  /**
+   * The composer floats over the transcript. Whatever it grows by beyond its
+   * resting size (error, drafts, status line, extra input lines) is added under
+   * the last message, so nothing is ever hidden behind it.
+   */
+  const composerBox = useCallback((el: HTMLDivElement | null) => {
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const extras = el.querySelector<HTMLElement>('.composer-extras');
+    const field = el.querySelector<HTMLElement>('.composer-textarea');
+    const column = el.parentElement;
+    if (!extras || !field || !column) return;
+    let oneLine = Infinity;
+    const measure = () => {
+      if (field.offsetHeight) oneLine = Math.min(oneLine, field.offsetHeight);
+      const grown = Number.isFinite(oneLine) ? Math.max(0, field.offsetHeight - oneLine) : 0;
+      column.style.setProperty('--composer-extra', `${extras.offsetHeight + grown}px`);
+      scrollToBottomIfPinned();
+    };
+    const watch = new ResizeObserver(measure);
+    watch.observe(extras);
+    watch.observe(field);
+    return () => watch.disconnect();
+  }, [scrollToBottomIfPinned]);
 
   // Keep composer height in sync when text / drafts change
   useEffect(() => {
@@ -1242,6 +1413,19 @@ export function ChatPage() {
     return new Promise((resolve) => {
       setBusy(true);
       setError('');
+      /** Put a failed turn in the banner with a way to run it again. */
+      const failTurn = (raw: string) => {
+        const reason = readableError(raw);
+        setError(reason);
+        if (opts?.world || genType === 'impersonate') return;
+        setRetry({
+          error: reason,
+          mode: opts?.mode === 'swipe' ? 'swipe' : genType === 'continue' ? 'continue' : 'new',
+          speakerId,
+          narrator: isNarrator,
+          targetId: opts?.targetMessageId,
+        });
+      };
       // Starting a reply re-pins to bottom so the user follows the new stream
       // (unless this is Write Me into the composer, which doesn't grow the transcript).
       const intoComposer =
@@ -1414,7 +1598,7 @@ export function ChatPage() {
               const text = (message.text ?? '').trim() || accumulated.trim();
               const fixed = text && text !== (message.text ?? '') ? { ...message, text, swipes: [text], swipeIndex: 0 } : { ...message, text };
               if (!fixed.text?.trim()) {
-                setError('Model returned an empty reply. Try again or check Connections.');
+                failTurn('Model returned an empty reply. Try again or check Connections.');
                 resolve(null);
                 return;
               }
@@ -1472,7 +1656,7 @@ export function ChatPage() {
               }));
               setError(''); // chat area stays intact; reason lives in the draft panel
             } else {
-              setError(reason);
+              failTurn(reason);
             }
             resolve(null);
           },
@@ -1483,12 +1667,12 @@ export function ChatPage() {
             abortRef.current = null;
             done();
             if (intoDraft) {
-              setImpDraft((d) => (d ? {
-                ...d,
-                draft: accumulated || d.draft,
+              // Routed by kind: a stopped narrator beat must not stay "streaming".
+              patchDraft({
+                ...(accumulated ? { draft: accumulated } : {}),
                 status: accumulated.trim() ? 'ready' : 'error',
                 error: accumulated.trim() ? undefined : 'Stopped before any text arrived.',
-              } : d));
+              });
               resolve(null);
               return;
             }
@@ -1514,7 +1698,10 @@ export function ChatPage() {
         setBusy(false);
         abortRef.current = null;
         done();
-        setError(err?.message ?? 'Could not start generation.');
+        const reason = err?.message ?? 'Could not start generation.';
+        if (intoDraft) patchDraft({ status: 'error', error: reason });
+        else if (intoComposer) setWriteDraft((d) => (d ? { ...d, status: 'error', error: reason } : d));
+        else failTurn(reason);
         resolve(null);
       }
     });
@@ -1584,8 +1771,7 @@ export function ChatPage() {
 
   /** Transient line under the composer — why the scene did (or did not) move. */
   function sceneNote(text: string, ms = 3500) {
-    setSlashNote(text);
-    window.setTimeout(() => setSlashNote((cur) => (cur === text ? '' : cur)), ms);
+    say(text, ms);
   }
 
   /**
@@ -1680,7 +1866,7 @@ export function ChatPage() {
     const run = turnRunRef.current;
     setBusy(true);
     setError('');
-    setSlashNote('Time is passing…');
+    say('Time is passing…');
     try {
       const { cueId, view } = await api.world.skip(chatId, span);
       if (turnRunRef.current !== run) return;
@@ -1691,7 +1877,7 @@ export function ChatPage() {
     } catch (err: any) {
       if (turnRunRef.current === run) setError(err?.message ?? 'Time could not pass just now.');
     } finally {
-      setSlashNote('');
+      unsay('Time is passing…');
       releaseTurn(token);
       if (turnRunRef.current === run) { setBusy(false); setAwaitingUser(true); }
     }
@@ -1941,7 +2127,9 @@ export function ChatPage() {
     const parsed = parseSlash(text);
     if (parsed.kind === 'command') {
       setInput('');
-      const feedback = await runSlash(parsed, {
+      let feedback: unknown;
+      try {
+        feedback = await runSlash(parsed, {
         chatId,
         setInput,
         sendAsUser: (t) => sendUserText(t),
@@ -1991,11 +2179,14 @@ export function ChatPage() {
           });
           setMessages((m) => [...m, msg]);
         },
-      });
-      if (feedback) {
-        setSlashNote(feedback);
-        setTimeout(() => setSlashNote(''), 4000);
+        });
+      } catch (err: any) {
+        if (chatIdRef.current !== chatId) return;
+        setInput((cur) => cur || rawText);
+        setError(`Command failed: ${err?.message ?? 'try again.'}`);
+        return;
       }
+      if (feedback) say(String(feedback), 4000);
       return;
     }
 
@@ -2012,15 +2203,26 @@ export function ChatPage() {
     autoChainRef.current = 0;
     // reset pooled spoken after user speaks
     if (group?.turnMode === 'pooled') {
-      void api.updateGroup(group.id, { pooledSpoken: [] });
+      void api.updateGroup(group.id, { pooledSpoken: [] }).catch(() => {});
     }
-    const msg = await api.postMessage(chatId, {
-      speaker: playAsCard
-        ? { type: 'character', characterId: playAsCard.id, displayName: playAsCard.name }
-        : { type: 'user', displayName: persona?.name ?? 'You' },
-      controlledBy: 'human',
-      text,
-    });
+    let msg: ChatMessage;
+    try {
+      msg = await api.postMessage(chatId, {
+        speaker: playAsCard
+          ? { type: 'character', characterId: playAsCard.id, displayName: playAsCard.name }
+          : { type: 'user', displayName: persona?.name ?? 'You' },
+        controlledBy: 'human',
+        text,
+      });
+    } catch (err: any) {
+      // Never lose what was typed, and hand the turn back.
+      if (chatIdRef.current !== chatId) return;
+      setInput((cur) => cur || rawText);
+      setAwaitingUser(true);
+      setError(`Message not sent: ${err?.message ?? 'no connection'}. It is back in the box.`);
+      return;
+    }
+    if (chatIdRef.current !== chatId) return;
     setMessages((m) => [...m, msg]);
     if (group) {
       // Genesis: if enabled, scan whether a brand-new character is needed from context
@@ -2028,8 +2230,7 @@ export function ChatPage() {
         try {
           const scan = await api.genesisScan(chatId);
           if (scan.needed && scan.hint) {
-            setSlashNote(`Genesis: scene needs someone new — drafting…`);
-            setTimeout(() => setSlashNote(''), 4000);
+            say(`Genesis: scene needs someone new — drafting…`, 4000);
             const draft = await api.genesis(chatId, scan.hint);
             setGenesis(draft);
             if (draft.styleProfile) {
@@ -2071,11 +2272,18 @@ export function ChatPage() {
   }
 
   async function toggleHide(id: string) {
+    if (transcriptEditBlocked()) return;
+    const before = messages.find((m) => m.id === id)?.hiddenFromPrompt;
     const next = messages.map((m) =>
       m.id === id ? { ...m, hiddenFromPrompt: !m.hiddenFromPrompt } : m,
     );
     setMessages(next);
-    await api.saveMessages(chatId!, next);
+    try {
+      await api.saveMessages(chatId!, next);
+    } catch (err: any) {
+      setMessages((all) => all.map((m) => (m.id === id ? { ...m, hiddenFromPrompt: !!before } : m)));
+      setError(`Could not ${before ? 'show' : 'hide'} that message: ${err?.message ?? 'no connection'}.`);
+    }
   }
 
   function beginRenameTitle() {
@@ -2084,11 +2292,25 @@ export function ChatPage() {
   }
 
   async function commitRenameTitle() {
+    if (savingTitle) return;
     const title = titleDraft.trim();
-    setEditingTitle(false);
-    if (!title || !chatId || title === meta?.title) return;
-    setMeta(await api.updateChat(chatId, { title }));
-    refreshChats();
+    if (!title || !chatId || title === meta?.title) {
+      setEditingTitle(false);
+      return;
+    }
+    setSavingTitle(true);
+    try {
+      const saved = await api.updateChat(chatId, { title });
+      if (chatIdRef.current !== chatId) return;
+      setMeta(saved);
+      setEditingTitle(false);
+      refreshChats();
+    } catch (err: any) {
+      // The field stays open with the typed name in it.
+      setError(`Could not rename the chat: ${err?.message ?? 'no connection'}.`);
+    } finally {
+      setSavingTitle(false);
+    }
   }
 
   function cancelRenameTitle() {
@@ -2107,23 +2329,23 @@ export function ChatPage() {
     if (res.messages) setMessages(res.messages);
     if (res.timeline) setTimeline(res.timeline);
     if (res.graph) setTimelineGraph(res.graph);
-    if (res.warnings?.length) {
-      setSlashNote(res.warnings.join(' · '));
-      setTimeout(() => setSlashNote(''), 4000);
-    }
+    if (res.warnings?.length) say(res.warnings.join(' · '), 4000);
   }
 
-  async function saveBranch(name?: string) {
-    if (!chatId) return;
-    const n = name !== undefined ? name : prompt('Checkpoint name', `Checkpoint ${new Date().toLocaleString()}`);
-    if (n === null) return;
+  async function saveBranch(name?: string): Promise<boolean> {
+    if (!chatId) return false;
+    const n = name !== undefined
+      ? name
+      : await ask({ title: 'Checkpoint name', initial: `Checkpoint ${new Date().toLocaleString()}`, confirmLabel: 'Save checkpoint' });
+    if (n === null) return false;
     try {
       const res = await api.timelineCheckpoint(chatId, n || undefined);
       applyTimelineResult(res);
-      setSlashNote('Checkpoint saved');
-      setTimeout(() => setSlashNote(''), 2500);
+      say('Checkpoint saved', 2500);
+      return true;
     } catch (err: any) {
       setError(err.message);
+      return false;
     }
   }
 
@@ -2139,8 +2361,7 @@ export function ChatPage() {
       const res = await api.timelineRestore(chatId, branchId);
       applyTimelineResult(res);
       setTimelineForkFilterMsgId(null);
-      setSlashNote('Switched path');
-      setTimeout(() => setSlashNote(''), 2500);
+      say('Switched path', 2500);
     } catch (err: any) {
       setError(err.message);
     }
@@ -2162,17 +2383,17 @@ export function ChatPage() {
     const defaultName = defaultBranchName(msg, isTip);
 
     if (isTip) {
-      const n = prompt(
-        'You are on the last message — this saves a checkpoint of the current path (nothing to truncate).',
-        defaultName,
-      );
+      const n = await ask({
+        title: 'Save a checkpoint',
+        body: 'You are on the last message, so this saves the current path. Nothing is truncated.',
+        initial: defaultName,
+      });
       if (n === null) return;
       try {
         const res = await api.timelineCheckpoint(chatId, n.trim() || undefined);
         applyTimelineResult(res);
         setRail('timeline');
-        setSlashNote(`Checkpoint saved as «${(n.trim() || defaultName)}»`);
-        setTimeout(() => setSlashNote(''), 3500);
+        say(`Checkpoint saved as «${(n.trim() || defaultName)}»`, 3500);
       } catch (err: any) {
         setError(err.message);
       }
@@ -2189,7 +2410,7 @@ export function ChatPage() {
       confirmLabel: 'Create branch',
     });
     if (!branchOk) return;
-    const n = prompt('Name this branch (optional)', defaultName);
+    const n = await ask({ title: 'Name this branch', initial: defaultName, confirmLabel: 'Create branch' });
     if (n === null) return;
     try {
       const res = await api.timelineFork(chatId, messageId, n.trim() || defaultName);
@@ -2198,8 +2419,7 @@ export function ChatPage() {
       setTimelineForkFilterMsgId(null);
       setRail('timeline');
       const label = n.trim() || defaultName;
-      setSlashNote(`Saved «${label}». Continuing from this message.`);
-      setTimeout(() => setSlashNote(''), 4500);
+      say(`Saved «${label}». Continuing from this message.`, 4500);
     } catch (err: any) {
       setError(err.message);
     }
@@ -2228,6 +2448,7 @@ export function ChatPage() {
     if (!chatId) return;
     try {
       const res = await api.timelineDeleteFork(chatId, forkId);
+      await collapse(document.querySelector(`[data-fork="${CSS.escape(forkId)}"]`));
       setTimeline(res.timeline);
       setTimelineGraph(res.graph);
     } catch (err: any) {
@@ -2296,11 +2517,18 @@ export function ChatPage() {
       cancelLabel: 'Cancel',
       danger: true,
     });
-    if (!ok) return;
-    await api.deleteChat(chatId);
-    await refreshChats();
-    if (isGroupChat) void refreshGroups();
-    nav('/');
+    if (!ok || deletingChatRef.current) return;
+    deletingChatRef.current = true;
+    try {
+      await api.deleteChat(chatId);
+      await refreshChats();
+      if (isGroupChat) void refreshGroups();
+      nav('/');
+    } catch (err: any) {
+      setError(`Could not delete the chat: ${err?.message ?? 'no connection'}.`);
+    } finally {
+      deletingChatRef.current = false;
+    }
   }
 
   function togglePanel() {
@@ -2321,11 +2549,14 @@ export function ChatPage() {
     const swipes = m.swipes?.length ? m.swipes : [m.text];
     const cur = m.swipeIndex ?? 0;
     const idx = Math.min(Math.max(cur + dir, 0), swipes.length - 1);
-    if (idx === cur) return;
+    if (idx === cur || swipingRef.current) return;
+    swipingRef.current = true;
     try {
       const res = await api.swipeMessage(chatId, msgId, idx, confirmed);
+      glideRow(msgId, dir);
       applyTimelineResult(res);
     } catch (err: any) {
+      swipingRef.current = false;
       if (err instanceof ApiError && err.code === 'NEEDS_CONFIRM') {
         const ok = await confirm({
           title: 'Continue swipe?',
@@ -2337,6 +2568,27 @@ export function ChatPage() {
         return;
       }
       setError(err.message);
+    } finally {
+      swipingRef.current = false;
+    }
+  }
+
+  function retryFailed() {
+    const failed = retry;
+    if (!failed || busy) return;
+    setError('');
+    setRetry(null);
+    if (failed.mode === 'load') {
+      const kept = input;
+      void load(); // clears the box before its first await
+      setInput(kept);
+    }
+    else if (failed.mode === 'swipe' && failed.targetId) void newSwipe(failed.targetId);
+    else if (failed.mode === 'continue') void continueReply();
+    else if (failed.narrator) void generateAs('__narrator__', 'Narrator', undefined, true);
+    else {
+      const card = allCards.find((c) => c.id === failed.speakerId);
+      if (card) void replyThenWorld(card);
     }
   }
 
@@ -2539,6 +2791,7 @@ export function ChatPage() {
     setBusy(true);
     try {
       const msg = await api.commitImpersonation(chatId, draft.card.id, draft.draft.trim());
+      if (chatIdRef.current !== chatId) return;
       setMessages((m) => [...m, msg]);
       if (draft.original && input.trim() === draft.original) setInput('');
       setImpDraft(null);
@@ -2564,7 +2817,7 @@ export function ChatPage() {
   }
 
   function declineWriteMe() {
-    if (writeDraft) setInput(writeDraft.original);
+    // The draft never touched the box, so what is in it now is the user's.
     setWriteDraft(null);
     setError('');
   }
@@ -2641,6 +2894,7 @@ export function ChatPage() {
     setBusy(true);
     try {
       const msg = await api.commitNarration(chatId, draft.draft.trim());
+      if (chatIdRef.current !== chatId) return;
       setMessages((m) => [...m, msg]);
       if (draft.original && input.trim() === draft.original) setInput('');
       setNarDraft(null);
@@ -2676,23 +2930,45 @@ export function ChatPage() {
       const swipes = m.swipes?.length ? m.swipes.map((s, i) => (i === (m.swipeIndex ?? 0) ? text : s)) : m.swipes;
       return { ...m, text, swipes };
     });
+    const before = messages.find((m) => m.id === id);
     setMessages(next);
-    await api.saveMessages(chatId!, next);
+    try {
+      await api.saveMessages(chatId!, next);
+    } catch (err) {
+      if (before) setMessages((all) => all.map((m) => (m.id === id ? before : m)));
+      throw err;
+    }
   }
 
   /** However the editor closes (Cancel, another message, another chat), unsaved changes in it are gone. */
   const savingId = useRef<string | null>(null);
   useEffect(() => {
     if (!editing) return;
-    return () => { if (savingId.current !== editing) closeEditor(editing, false); };
+    return () => {
+      // A save in flight (or just landed) reports its own outcome.
+      if (savingId.current === editing) savingId.current = null;
+      else closeEditor(editing, false);
+    };
   }, [editing]);
 
+  /** The editor stays open, with its text, until the file really has it. */
   async function saveEdit(id: string) {
-    if (transcriptEditBlocked()) return;
+    if (transcriptEditBlocked() || savingEdit) return;
     savingId.current = id;
-    setEditing(null);
-    let saved = false;
-    try { await rewriteMessage(id, editText); saved = true; } finally { savingId.current = null; closeEditor(id, saved); }
+    setSavingEdit(id);
+    setEditError('');
+    try {
+      await rewriteMessage(id, editText);
+      closeEditor(id, true);
+      glideRow(id);
+      setEditing((cur) => (cur === id ? null : cur));
+    } catch (err: any) {
+      setEditError(`Not saved: ${err?.message ?? 'no connection'}. Your text is still here.`);
+      if (savingId.current === id) savingId.current = null;
+      else closeEditor(id, false);
+    } finally {
+      setSavingEdit(null);
+    }
   }
 
   /**
@@ -2743,10 +3019,21 @@ export function ChatPage() {
   const tagMessage = (m: ChatMessage) => useTags.getState().tag({ messageId: m.id, name: m.speaker.displayName });
 
   async function deleteMessage(id: string) {
-    if (transcriptEditBlocked()) return;
-    const next = messages.filter((m) => m.id !== id);
-    setMessages(next);
-    await api.saveMessages(chatId!, next);
+    if (transcriptEditBlocked() || deletingRef.current.has(id)) return;
+    const index = messages.findIndex((m) => m.id === id);
+    const removed = messages[index];
+    if (!removed) return;
+    deletingRef.current.add(id);
+    const next = messages.filter((m) => !deletingRef.current.has(m.id));
+    const saved = api.saveMessages(chatId!, next).then(() => null, (err: any) => err ?? new Error());
+    await collapseRow(id);
+    setMessages((all) => all.filter((m) => m.id !== id));
+    const failed = await saved;
+    deletingRef.current.delete(id);
+    if (failed && chatIdRef.current === chatId) {
+      setMessages((all) => (all.some((m) => m.id === id) ? all : [...all.slice(0, index), removed, ...all.slice(index)]));
+      setError(`Could not delete that message: ${failed.message || 'no connection'}. It is back.`);
+    }
   }
 
   /**
@@ -2792,13 +3079,48 @@ export function ChatPage() {
     }
   }
 
+  /** Toggles answer on the click; a refused write rolls back only its own fields. */
   async function patchGroup(patch: Partial<Group>) {
     if (!group) return;
-    setGroup(await api.updateGroup(group.id, patch));
+    const before = group;
+    setGroup((g) => (g ? { ...g, ...patch } : g));
+    try {
+      await api.updateGroup(before.id, patch);
+    } catch (err: any) {
+      setGroup((g) => {
+        if (!g || g.id !== before.id) return g;
+        const next: any = { ...g };
+        for (const key of Object.keys(patch) as (keyof Group)[]) {
+          if (next[key] === patch[key]) next[key] = before[key];
+        }
+        return next;
+      });
+      setError(`Could not save that setting: ${err?.message ?? 'no connection'}.`);
+    }
+  }
+
+  /** Typed fields: on screen at once, saved after the typing pauses. */
+  function typeGroup(patch: Partial<Group>) {
+    setGroup((g) => (g ? { ...g, ...patch } : g));
+    saveTyped(patch);
   }
 
   /** Add a platform character to the group cast (ST + member). */
   async function addGroupMember(card: CharacterCard) {
+    if (memberBusyRef.current) return;
+    memberBusyRef.current = true;
+    setPendingMembers([card.id]);
+    try {
+      await joinCast(card);
+    } catch (err: any) {
+      setError(`Could not add ${card.name}: ${err?.message ?? 'no connection'}.`);
+    } finally {
+      memberBusyRef.current = false;
+      setPendingMembers([]);
+    }
+  }
+
+  async function joinCast(card: CharacterCard) {
     if (group) {
       if (group.members.includes(card.id)) return;
       const nextMembers = [...group.members, card.id];
@@ -2833,25 +3155,39 @@ export function ChatPage() {
       setCastExpanded(true);
       void refreshGroups();
       void refreshChats();
-      setSlashNote(`${card.name} joined — this is now a group chat`);
-      setTimeout(() => setSlashNote(''), 3500);
+      say(`${card.name} joined — this is now a group chat`, 3500);
     } catch (err: any) {
       setError(err.message ?? 'Could not add character');
     }
   }
 
   async function removeGroupMember(card: CharacterCard) {
-    if (!group || group.members.length <= 1) return;
+    if (!group || group.members.length <= 1 || memberBusyRef.current) return;
+    memberBusyRef.current = true;
+    setPendingMembers([card.id]);
     const nextMembers = group.members.filter((id) => id !== card.id);
-    const g = await api.updateGroup(group.id, {
-      members: nextMembers,
-      disabledMembers: group.disabledMembers.filter((id) => id !== card.id),
-      playAs: group.playAs === card.id ? null : group.playAs,
-      listIndex: nextCursorForRoster(nextMembers),
-    });
-    setGroup(g);
-    setMembers((m) => m.filter((x) => x.id !== card.id));
-    void refreshGroups();
+    let stay: (() => void)[] = [];
+    try {
+      const g = await api.updateGroup(group.id, {
+        members: nextMembers,
+        disabledMembers: group.disabledMembers.filter((id) => id !== card.id),
+        playAs: group.playAs === card.id ? null : group.playAs,
+        listIndex: nextCursorForRoster(nextMembers),
+      });
+      stay = await Promise.all(Array.from(
+        document.querySelectorAll(`[data-member="${CSS.escape(card.id)}"]`),
+        (el) => collapse(el, el.classList.contains('member-strip-item') ? 'x' : 'y'),
+      ));
+      setGroup(g);
+      setMembers((m) => m.filter((x) => x.id !== card.id));
+      void refreshGroups();
+    } catch (err: any) {
+      stay.forEach((back) => back());
+      setError(`Could not remove ${card.name}: ${err?.message ?? 'no connection'}.`);
+    } finally {
+      memberBusyRef.current = false;
+      setPendingMembers([]);
+    }
   }
 
   /** Drag-reorder series (group.members order = speaking order). */
@@ -2866,14 +3202,17 @@ export function ChatPage() {
     // Dragging changes seat numbers, not whose turn it is.
     const listIndex = nextCursorForRoster(next);
     const byId = new Map(members.map((m) => [m.id, m]));
+    const before = { group, members };
     setMembers(next.map((id) => byId.get(id)).filter(Boolean) as CharacterCard[]);
     setGroup({ ...group, members: next, listIndex });
     try {
       setGroup(await api.updateGroup(group.id, { members: next, listIndex }));
       void refreshGroups();
     } catch (err: any) {
+      // Roll the order back. Reloading the chat here would wipe the composer.
+      setGroup(before.group);
+      setMembers(before.members);
       setError(err.message ?? 'Could not reorder cast');
-      void load();
     }
   }
 
@@ -2964,7 +3303,7 @@ export function ChatPage() {
     setError('');
     try {
       const profile = await api.analyzeStyle(group.id);
-      setGroup({ ...group, styleProfile: profile });
+      setGroup((g) => (g && g.id === group.id ? { ...g, styleProfile: profile } : g));
     } catch (err: any) {
       setError(`Style analysis: ${err.message}`);
     } finally {
@@ -2972,26 +3311,34 @@ export function ChatPage() {
     }
   }
 
-  async function saveStyleProfile(patch: Partial<NonNullable<Group['styleProfile']>>) {
+  function saveStyleProfile(patch: Partial<NonNullable<Group['styleProfile']>>) {
     if (!group?.styleProfile) return;
-    const styleProfile = { ...group.styleProfile, ...patch };
-    setGroup(await api.updateGroup(group.id, { styleProfile }));
+    typeGroup({ styleProfile: { ...group.styleProfile, ...patch } });
   }
 
   async function acceptGenesis(card: CharacterCard) {
     if (!group || !chatId) return;
-    const g = await api.updateGroup(group.id, { members: [...group.members, card.id] });
+    // The library must know the new card, or the cast clean-up drops it again.
+    useApp.setState((s) => ({ characters: [...s.characters.filter((c) => c.id !== card.id), card] }));
+    // A refusal here is shown inside the reveal, which stays open.
+    const g = await api.updateGroup(group.id, {
+      members: group.members.includes(card.id) ? group.members : [...group.members, card.id],
+    });
     setGroup(g);
-    setMembers((m) => [...m, card]);
+    setMembers((m) => (m.some((x) => x.id === card.id) ? m : [...m, card]));
     setGenesis(null);
     if (card.first_mes) {
-      const msg = await api.postMessage(chatId, {
-        speaker: { type: 'character', characterId: card.id, displayName: card.name },
-        controlledBy: 'ai',
-        text: card.first_mes,
-        extra: { genesis: true },
-      });
-      setMessages((m) => [...m, msg]);
+      try {
+        const msg = await api.postMessage(chatId, {
+          speaker: { type: 'character', characterId: card.id, displayName: card.name },
+          controlledBy: 'ai',
+          text: card.first_mes,
+          extra: { genesis: true },
+        });
+        setMessages((m) => [...m, msg]);
+      } catch (err: any) {
+        setError(`${card.name} joined, but their entrance line could not be posted: ${err?.message ?? 'no connection'}.`);
+      }
     }
   }
 
@@ -3040,7 +3387,21 @@ export function ChatPage() {
   }, [chatId, busy, messages.length]);
   useEffect(() => { setWorldView(null); }, [chatId]);
 
-  if (!meta) return <PageLoader label={error || 'Opening the conversation…'} />;
+  // Its messages were cleared for loading; editing that blank would overwrite the file.
+  if (loadError) {
+    return (
+      <div className="chat-load-error m-rise" role="alert">
+        <TriangleAlert size={28} strokeWidth={1.6} aria-hidden />
+        <h2 className="t-heading">This conversation could not be opened</h2>
+        <p className="t-caption">{loadError}</p>
+        <div className="chat-load-error-actions">
+          <button type="button" className="btn btn-primary btn-sm" onClick={() => void load()}>Retry</button>
+          <button type="button" className="btn btn-ghost btn-sm" onClick={() => nav('/')}>Back</button>
+        </div>
+      </div>
+    );
+  }
+  if (!meta) return <PageLoader label="Opening the conversation…" />;
 
   const lastIdx = lastAiIndex();
   const inPlaceStream = streaming?.targetMessageId;
@@ -3069,7 +3430,7 @@ export function ChatPage() {
                       initial={{ scale: 0.72, opacity: 0 }}
                       animate={{ scale: 1, opacity: 1 }}
                       exit={{ scale: 0.72, opacity: 0 }}
-                      transition={{ duration: 0.18, ease: RAIL_EASE }}
+                      transition={fade.base}
                       title="AI Director is choosing who speaks next… — click to stop"
                       role="button"
                       tabIndex={0}
@@ -3096,7 +3457,7 @@ export function ChatPage() {
                         initial={{ scale: 0.72, opacity: 0 }}
                         animate={{ scale: 1, opacity: 1 }}
                         exit={{ scale: 0.72, opacity: 0 }}
-                        transition={{ duration: 0.18, ease: RAIL_EASE }}
+                        transition={fade.base}
                         title={`${(group ? headerCast.focus! : soloChar!).name}${group ? ' · next' : ''}\nDouble-click to make them reply now, out of turn`}
                         role="button"
                         tabIndex={0}
@@ -3127,11 +3488,13 @@ export function ChatPage() {
 
               <div className="header-title-block">
                 {editingTitle ? (
-                  <div className="header-title-edit">
+                  <div className="header-title-edit m-fade">
                     <input
                       ref={titleInputRef}
                       className="header-title-input"
                       value={titleDraft}
+                      readOnly={savingTitle}
+                      aria-busy={savingTitle || undefined}
                       onChange={(e) => setTitleDraft(e.target.value)}
                       onKeyDown={(e) => {
                         if (e.key === 'Enter') {
@@ -3146,15 +3509,16 @@ export function ChatPage() {
                       type="button"
                       className="header-title-save"
                       title="Save name"
+                      disabled={savingTitle}
                       onClick={() => void commitRenameTitle()}
                     >
-                      <Check size={14} strokeWidth={2.5} />
+                      {savingTitle ? <GlobeLoader size={14} title="Saving" /> : <Check size={14} strokeWidth={2.5} />}
                     </button>
                   </div>
                 ) : (
                   <button
                     type="button"
-                    className="header-title-btn t-heading"
+                    className="header-title-btn t-heading m-fade"
                     title="Click to rename"
                     onClick={beginRenameTitle}
                   >
@@ -3185,7 +3549,7 @@ export function ChatPage() {
                     <div
                       key={c.id}
                       className={[
-                        'header-cast-avatar',
+                        'header-cast-avatar m-fade',
                         castIsExpanded ? 'is-expanded-face' : 'is-stack',
                         turnMode === 'manual' && !isPlayAs && !isMuted ? 'is-tappable' : '',
                         !isPlayAs && !isMuted ? 'is-forceable' : '',
@@ -3271,7 +3635,7 @@ export function ChatPage() {
                   <GroupMemberStrip
                     members={group ? orderedMembers : soloChar ? [soloChar] : []}
                     pool={storeCharacters}
-                    onAdd={(c) => void addGroupMember(c)}
+                    onAdd={(c) => addGroupMember(c)}
                     size={26}
                     dense
                     addOnly
@@ -3309,16 +3673,17 @@ export function ChatPage() {
                 aria-expanded={turnModeOpen}
               >
                 <span className="turn-mode-dot" data-mode={turnMode ?? group.turnMode} />
-                <span className="turn-mode-label">
-                  {directorDeciding
-                    ? 'Deciding…'
-                    : ({
-                        director: 'AI Director',
-                        natural: 'Natural',
-                        list: 'Series',
-                        pooled: 'Series',
-                        manual: 'Manual',
-                      } as Record<Group['turnMode'], string>)[turnMode ?? group.turnMode]}
+                <span className="turn-mode-label m-stack">
+                  <span data-off={directorDeciding ? true : undefined}>
+                    {({
+                      director: 'AI Director',
+                      natural: 'Natural',
+                      list: 'Series',
+                      pooled: 'Series',
+                      manual: 'Manual',
+                    } as Record<Group['turnMode'], string>)[turnMode ?? group.turnMode]}
+                  </span>
+                  <span data-off={directorDeciding ? undefined : true}>Deciding…</span>
                 </span>
                 <ChevronDown size={14} className={`turn-mode-chevron${turnModeOpen ? ' is-open' : ''}`} />
               </button>
@@ -3329,8 +3694,9 @@ export function ChatPage() {
                     role="listbox"
                     initial={{ opacity: 0, y: -6, scale: 0.96 }}
                     animate={{ opacity: 1, y: 0, scale: 1 }}
-                    exit={{ opacity: 0, y: -4, scale: 0.98 }}
-                    transition={{ duration: 0.16, ease: RAIL_EASE }}
+                    exit={{ opacity: 0, y: -4, scale: 0.98, transition: fade.fast }}
+                    transition={spring.quick}
+                    style={{ transformOrigin: 'top right' }}
                   >
                     {([
                       { id: 'director' as const, label: 'AI Director', hint: 'Model picks who speaks next' },
@@ -3359,7 +3725,7 @@ export function ChatPage() {
                               <span className="turn-mode-option-label">{opt.label}</span>
                               <span className="turn-mode-option-hint">{opt.hint}</span>
                             </span>
-                            {selected && <Check size={14} className="turn-mode-check" />}
+                            {selected && <Check size={14} className="turn-mode-check m-fade" />}
                           </button>
                         </li>
                       );
@@ -3370,7 +3736,7 @@ export function ChatPage() {
             </div>
           )}
           <div className="chat-header-overflow" ref={headerMoreRef}>
-          <div className={`chat-header-tools${headerMoreOpen ? ' is-open' : ''}`}>
+          <div ref={headerTools} className={`chat-header-tools${headerMoreOpen ? ' is-open' : ''}`}>
           {/* Which model is answering — and the pinned alternatives, one click away */}
           <PinnedModelSwitch disabled={busy} />
 
@@ -3387,6 +3753,7 @@ export function ChatPage() {
               <IconDirection size={16} />
             </button>
             <DirectionPopover
+              key={meta.id}
               open={dirOpen}
               onClose={() => setDirOpen(false)}
               anchorRef={dirBtnRef}
@@ -3398,8 +3765,7 @@ export function ChatPage() {
                   nudge: { text: nudge.text, intensity: nudge.intensity, setAtMessage: messages.length },
                   prefer: nudge.prefer,
                 });
-                setSlashNote(`Direction set (intensity ${nudge.intensity})`);
-                setTimeout(() => setSlashNote(''), 2500);
+                say(`Direction set (intensity ${nudge.intensity})`, 2500);
               }}
             />
           </div>
@@ -3419,7 +3785,9 @@ export function ChatPage() {
                 : `${mindTarget!.name}'s mind in this chat — what they remember, feel, and have become`)}
               aria-label={group ? 'Open the cast’s memory' : `Open ${mindTarget!.name}'s mind`}
             >
-              {memoryStatus.working ? <GlobeLoader size={16} title="Remembering" /> : <Brain size={16} />}
+              <span key={memoryStatus.working ? 'busy' : 'idle'} className="chat-glyph m-fade">
+                {memoryStatus.working ? <GlobeLoader size={16} title="Remembering" /> : <Brain size={16} />}
+              </span>
             </button>
           )}
           <button
@@ -3430,7 +3798,7 @@ export function ChatPage() {
             aria-label={worldView?.enabled ? `World: ${worldView.when}${worldView.place ? `, ${worldView.place}` : ''}` : 'Open the living world'}
           >
             <Earth size={16} />
-            {worldView?.enabled && !isMobile && !rail && <span>{worldView.when}</span>}
+            {worldView?.enabled && !isMobile && !rail && <span className="m-fade">{worldView.when}</span>}
           </button>
           {/* Your character's phone: texts with the cast, and Gram. What happens
               there happens in the story. */}
@@ -3461,7 +3829,7 @@ export function ChatPage() {
           >
             <GitBranch size={16} />
             {forkTotal > 0 && (
-              <span className="timeline-fork-badge" aria-hidden>
+              <span className="timeline-fork-badge m-fade" aria-hidden>
                 {forkTotal > 99 ? '99+' : forkTotal}
               </span>
             )}
@@ -3552,11 +3920,20 @@ export function ChatPage() {
                   editing={editing === m.id}
                   editText={editText}
                   setEditText={setEditText}
-                  onEdit={() => { setEditing(m.id); setEditText(m.text); }}
+                  saving={savingEdit === m.id}
+                  saveError={editing === m.id ? editError : ''}
+                  onEdit={() => {
+                    if (savingEdit) return;
+                    glideRow(m.id);
+                    savingId.current = null;
+                    setEditError('');
+                    setEditing(m.id);
+                    setEditText(m.text);
+                  }}
                   onSaveEdit={() => saveEdit(m.id)}
                   onDelete={() => deleteMessage(m.id)}
                   onHide={() => void toggleHide(m.id)}
-                  onCancelEdit={() => setEditing(null)}
+                  onCancelEdit={() => { glideRow(m.id); setEditError(''); setEditing(null); }}
                   onTag={() => tagMessage(m)}
                   canTag={i >= messages.length - TAGGABLE}
                   tagged={tagged.some((t) => t.messageId === m.id)}
@@ -3619,6 +3996,10 @@ export function ChatPage() {
                   ) : (
                     <div className="gen-pulse t-caption"><GlobeLoader size={14} /> Generating…</div>
                   )}
+                  {/* Holds the space the saved reply's pager will take, so it does not hop on landing. */}
+                  <span className="swipe-pager chat-pager-space" aria-hidden>
+                    <button type="button" disabled tabIndex={-1}><IconNext size={18} /></button>
+                  </span>
                 </div>
               </div>
             )}
@@ -3630,7 +4011,7 @@ export function ChatPage() {
                   <button
                     key={sk.id}
                     type="button"
-                    className="chip skill-row-badge"
+                    className="chip skill-row-badge m-fade"
                     title={
                       sk.level === 'full'
                         ? 'The full document was loaded.'
@@ -3646,19 +4027,10 @@ export function ChatPage() {
                 ))}
               </div>
             </SoftReveal>
-
-            <SoftReveal show={!!error} gap={4}>
-              <div className="chat-error-banner" role="alert">
-                <span className="chat-error-banner-text">{error}</span>
-                <button type="button" className="btn btn-ghost btn-sm" onClick={() => setError('')}>
-                  Dismiss
-                </button>
-              </div>
-            </SoftReveal>
           </div>
         </div>
 
-        <div className="chat-composer">
+        <div ref={composerBox} className="chat-composer">
           <div className="chat-composer-inner">
             <div
               ref={composerActionsRef}
@@ -3698,10 +4070,8 @@ export function ChatPage() {
                         className="composer-more-menu imp-pick-menu"
                         role="menu"
                         aria-label="Impersonate which character"
-                        initial={{ opacity: 0, y: 8, scale: 0.96 }}
-                        animate={{ opacity: 1, y: 0, scale: 1 }}
-                        exit={{ opacity: 0, y: 6, scale: 0.98 }}
-                        transition={{ duration: 0.16, ease: RAIL_EASE }}
+                        {...MENU_UP}
+                        style={{ transformOrigin: 'bottom left' }}
                       >
                         <div className="imp-pick-head t-caption">
                           Who replies?
@@ -3791,10 +4161,8 @@ export function ChatPage() {
                         <motion.div
                           className="composer-more-menu"
                           role="menu"
-                          initial={{ opacity: 0, y: 8, scale: 0.96 }}
-                          animate={{ opacity: 1, y: 0, scale: 1 }}
-                          exit={{ opacity: 0, y: 6, scale: 0.98 }}
-                          transition={{ duration: 0.16, ease: RAIL_EASE }}
+                          {...MENU_UP}
+                          style={{ transformOrigin: 'bottom left' }}
                         >
                           <button
                             type="button"
@@ -3866,7 +4234,7 @@ export function ChatPage() {
                   Cast faces only: you are always somebody in the scene, never a faceless "you",
                   and one chip per identity is what stops the same character appearing twice. */}
               {group && (
-                <div className="play-as-row" role="group" aria-label="Playing as">
+                <div ref={asRing} className="play-as-row m-fade m-pill" role="group" aria-label="Playing as">
                   <span className="play-as-label t-caption">As</span>
                   {orderedMembers.map((m) => (
                     <button
@@ -3885,251 +4253,125 @@ export function ChatPage() {
               )}
             </div>
 
-            <SoftReveal show={!!writeDraft} gap={8}>
-              {writeDraft && (
-                <div className={`draft-panel${writeDraft.status === 'error' ? ' is-error' : ''}`}>
-                  <div className="draft-bar">
-                    <UserRound size={14} />
-                    <span className="t-caption" style={{ flex: 1 }}>
-                      {writeDraft.status === 'streaming'
-                        ? (writeDraft.original?.trim()
-                          ? 'Writing out exactly what you asked for…'
-                          : 'Writing your next line from the scene…')
-                        : writeDraft.status === 'error'
-                          ? 'Write Me failed — fix the issue, then Regen or Decline.'
-                          : 'Draft ready — Accept puts it in the box so you can Send.'}
-                    </span>
-                    <button type="button" className="btn btn-ghost btn-sm" disabled={busy} onClick={declineWriteMe}>
-                      Decline
+            <div className="composer-extras">
+              <SoftReveal show={!!error} gap={8}>
+                <div className="chat-error-banner" role="alert">
+                  <span className="chat-error-banner-text">{error}</span>
+                  {retry && retry.error === error && (
+                    <button type="button" className="btn btn-secondary btn-sm" disabled={busy} onClick={retryFailed}>
+                      Retry
                     </button>
-                    <button
-                      type="button"
-                      className="btn btn-secondary btn-sm"
-                      disabled={busy}
-                      title="Re-draft from whatever is in the box right now"
-                      onClick={() => void writeMe()}
-                    >
-                      Regen
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-primary btn-sm"
-                      disabled={busy || !writeDraft.draft.trim() || writeDraft.status === 'error'}
-                      onClick={acceptWriteMe}
-                    >
-                      Accept
-                    </button>
-                  </div>
-                  <AnimatePresence initial={false}>
-                    {(writeDraft.draft || writeDraft.status === 'streaming' || writeDraft.status === 'error') && (
-                      <motion.div
-                        key="draft-body"
-                        className="draft-body-shell"
-                        initial={{ height: 0, opacity: 0 }}
-                        animate={{ height: 'auto', opacity: 1 }}
-                        exit={{ height: 0, opacity: 0 }}
-                        transition={{ duration: 0.28, ease: RAIL_EASE }}
-                      >
-                        {/* Shell clips height animation; inner body scrolls so full draft is readable */}
-                        <div className="draft-body">
-                          <div className="draft-body-pad">
-                            <p className="t-caption" style={{ marginBottom: 6 }}>
-                              {writeDraft.original?.trim() ? (
-                                <>Your script (followed exactly): <em>{writeDraft.original}</em></>
-                              ) : (
-                                <>No script — drafted from the scene</>
-                              )}
-                            </p>
-                            {writeDraft.status === 'error' && (
-                              <div className="draft-error" role="alert">
-                                {writeDraft.error || 'Write Me failed. Check Connections / model, then Regen.'}
-                              </div>
-                            )}
-                            {(writeDraft.draft || writeDraft.status === 'streaming') && (
-                              <div className="draft-text">
-                                {writeDraft.draft || (busy ? '…' : '')}
-                              </div>
-                            )}
-                            <DraftLengthRail
-                              id="write-me-length"
-                              value={writeLength}
-                              disabled={busy}
-                              onChange={setWriteLengthPersist}
-                            />
-                          </div>
-                        </div>
-                      </motion.div>
-                    )}
-                  </AnimatePresence>
+                  )}
+                  <button type="button" className="btn btn-ghost btn-sm" onClick={() => setError('')}>
+                    Dismiss
+                  </button>
                 </div>
-              )}
-            </SoftReveal>
+              </SoftReveal>
 
-            {/* Narrator review panel — the scene beat before it exists */}
-            <SoftReveal show={!!narDraft} gap={8}>
-              {narDraft && (
-                <div className={`draft-panel${narDraft.status === 'error' ? ' is-error' : ''}`}>
-                  <div className="draft-bar">
-                    <BookOpen size={14} />
-                    <span className="t-caption" style={{ flex: 1 }}>
-                      {narDraft.status === 'streaming'
-                        ? (narDraft.original.trim()
-                          ? 'Narrating the beat you asked for…'
-                          : 'Narrating the next beat from the scene…')
-                        : narDraft.status === 'error'
-                          ? 'Narrator failed — fix the issue, then Regen or Decline.'
-                          : 'Beat ready — Accept posts it as narration.'}
-                    </span>
-                    <button type="button" className="btn btn-ghost btn-sm" disabled={busy} onClick={declineNarrate}>
-                      Decline
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-secondary btn-sm"
-                      disabled={busy}
-                      title="Re-narrate from whatever is in the box right now"
-                      onClick={() => void narrate()}
-                    >
-                      Regen
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-primary btn-sm"
-                      disabled={busy || !narDraft.draft.trim() || narDraft.status === 'error'}
-                      onClick={() => void acceptNarrate()}
-                    >
-                      Accept
-                    </button>
-                  </div>
-                  <AnimatePresence initial={false}>
-                    {(narDraft.draft || narDraft.status === 'streaming' || narDraft.status === 'error') && (
-                      <motion.div
-                        key="nar-draft-body"
-                        className="draft-body-shell"
-                        initial={{ height: 0, opacity: 0 }}
-                        animate={{ height: 'auto', opacity: 1 }}
-                        exit={{ height: 0, opacity: 0 }}
-                        transition={{ duration: 0.28, ease: RAIL_EASE }}
-                      >
-                        <div className="draft-body">
-                          <div className="draft-body-pad">
-                            <p className="t-caption" style={{ marginBottom: 6 }}>
-                              {narDraft.original.trim() ? (
-                                <>The narrator delivers your steer: <em>{narDraft.original}</em></>
-                              ) : (
-                                <>No steer — the narrator picks the beat from the scene</>
-                              )}
-                            </p>
-                            {narDraft.status === 'error' && (
-                              <div className="draft-error" role="alert">
-                                {narDraft.error || 'Narrator failed. Check Connections / model, then Regen.'}
-                              </div>
-                            )}
-                            {(narDraft.draft || narDraft.status === 'streaming') && (
-                              <div className="draft-text">
-                                {narDraft.draft || (busy ? '…' : '')}
-                              </div>
-                            )}
-                            <DraftLengthRail
-                              id="narrate-length"
-                              value={narLength}
-                              disabled={busy}
-                              onChange={setNarLengthPersist}
-                            />
-                          </div>
-                        </div>
-                      </motion.div>
-                    )}
-                  </AnimatePresence>
-                </div>
-              )}
-            </SoftReveal>
+              <SoftReveal show={!!writeDraft} gap={8} still={writeDraft?.status === 'streaming'}>
+                {writeDraft && (
+                  <DraftPanel
+                    icon={<UserRound size={14} />}
+                    status={writeDraft.status}
+                    label={writeDraft.status === 'streaming'
+                      ? (writeDraft.original?.trim()
+                        ? 'Writing out exactly what you asked for…'
+                        : 'Writing your next line from the scene…')
+                      : writeDraft.status === 'error'
+                        ? 'Write Me failed. Regen or Decline.'
+                        : 'Draft ready — Accept puts it in the box so you can Send.'}
+                    script={writeDraft.original?.trim()
+                      ? <>Your script (followed exactly): <em>{writeDraft.original}</em></>
+                      : <>No script — drafted from the scene</>}
+                    error={writeDraft.error || 'Write Me failed. Check Connections / model, then Regen.'}
+                    draft={writeDraft.draft}
+                    busy={busy}
+                    regenTitle="Re-draft from whatever is in the box right now"
+                    lengthId="write-me-length"
+                    length={writeLength}
+                    onLength={setWriteLengthPersist}
+                    onDecline={declineWriteMe}
+                    onRegen={() => void writeMe()}
+                    onAccept={acceptWriteMe}
+                    onConnections={() => setDrawer('api')}
+                  />
+                )}
+              </SoftReveal>
 
-            {/* Impersonate review panel — the character's message before it exists */}
-            <SoftReveal show={!!impDraft} gap={8}>
-              {impDraft && (
-                <div className={`draft-panel${impDraft.status === 'error' ? ' is-error' : ''}`}>
-                  <div className="draft-bar">
-                    <Avatar src={impDraft.card.avatar} name={impDraft.card.name} size={20} shape="square" interactive={false} />
-                    <span className="t-caption" style={{ flex: 1 }}>
-                      {impDraft.status === 'streaming'
-                        ? (impDraft.original.trim()
-                          ? `Writing ${impDraft.card.name}'s reply from your script…`
-                          : `Writing ${impDraft.card.name}'s next reply…`)
-                        : impDraft.status === 'error'
-                          ? 'Impersonate failed — fix the issue, then Regen or Decline.'
-                          : `Draft ready — Accept posts it as ${impDraft.card.name}.`}
-                    </span>
-                    <button type="button" className="btn btn-ghost btn-sm" disabled={busy} onClick={declineImpersonate}>
-                      Decline
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-secondary btn-sm"
-                      disabled={busy}
-                      title="Re-draft from whatever is in the box right now"
-                      onClick={() => void regenImpersonate()}
-                    >
-                      Regen
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-primary btn-sm"
-                      disabled={busy || !impDraft.draft.trim() || impDraft.status === 'error'}
-                      onClick={() => void acceptImpersonate()}
-                    >
-                      Accept
-                    </button>
-                  </div>
-                  <AnimatePresence initial={false}>
-                    {(impDraft.draft || impDraft.status === 'streaming' || impDraft.status === 'error') && (
-                      <motion.div
-                        key="imp-draft-body"
-                        className="draft-body-shell"
-                        initial={{ height: 0, opacity: 0 }}
-                        animate={{ height: 'auto', opacity: 1 }}
-                        exit={{ height: 0, opacity: 0 }}
-                        transition={{ duration: 0.28, ease: RAIL_EASE }}
-                      >
-                        <div className="draft-body">
-                          <div className="draft-body-pad">
-                            <p className="t-caption" style={{ marginBottom: 6 }}>
-                              {impDraft.original.trim() ? (
-                                <>
-                                  {impDraft.card.name} follows your script exactly: <em>{impDraft.original}</em>
-                                </>
-                              ) : (
-                                <>No script — {impDraft.card.name} decides from the scene</>
-                              )}
-                            </p>
-                            {impDraft.status === 'error' && (
-                              <div className="draft-error" role="alert">
-                                {impDraft.error || 'Impersonate failed. Check Connections / model, then Regen.'}
-                              </div>
-                            )}
-                            {(impDraft.draft || impDraft.status === 'streaming') && (
-                              <div className="draft-text">
-                                {impDraft.draft || (busy ? '…' : '')}
-                              </div>
-                            )}
-                            <DraftLengthRail
-                              id="impersonate-length"
-                              value={impLength}
-                              disabled={busy}
-                              onChange={setImpLengthPersist}
-                            />
-                          </div>
-                        </div>
-                      </motion.div>
-                    )}
-                  </AnimatePresence>
-                </div>
-              )}
-            </SoftReveal>
+              {/* Narrator review panel — the scene beat before it exists */}
+              <SoftReveal show={!!narDraft} gap={8} still={narDraft?.status === 'streaming'}>
+                {narDraft && (
+                  <DraftPanel
+                    icon={<BookOpen size={14} />}
+                    status={narDraft.status}
+                    label={narDraft.status === 'streaming'
+                      ? (narDraft.original.trim()
+                        ? 'Narrating the beat you asked for…'
+                        : 'Narrating the next beat from the scene…')
+                      : narDraft.status === 'error'
+                        ? 'Narrator failed. Regen or Decline.'
+                        : 'Beat ready — Accept posts it as narration.'}
+                    script={narDraft.original.trim()
+                      ? <>The narrator delivers your steer: <em>{narDraft.original}</em></>
+                      : <>No steer — the narrator picks the beat from the scene</>}
+                    error={narDraft.error || 'Narrator failed. Check Connections / model, then Regen.'}
+                    draft={narDraft.draft}
+                    busy={busy}
+                    regenTitle="Re-narrate from whatever is in the box right now"
+                    lengthId="narrate-length"
+                    length={narLength}
+                    onLength={setNarLengthPersist}
+                    onDecline={declineNarrate}
+                    onRegen={() => void narrate()}
+                    onAccept={() => void acceptNarrate()}
+                    onConnections={() => setDrawer('api')}
+                  />
+                )}
+              </SoftReveal>
 
-            <SoftReveal show={!!slashNote} gap={8}>
-              <p className="t-caption" style={{ color: 'var(--accent)', whiteSpace: 'pre-wrap' }}>{slashNote}</p>
-            </SoftReveal>
+              {/* Impersonate review panel — the character's message before it exists */}
+              <SoftReveal show={!!impDraft} gap={8} still={impDraft?.status === 'streaming'}>
+                {impDraft && (
+                  <DraftPanel
+                    icon={<Avatar src={impDraft.card.avatar} name={impDraft.card.name} size={20} shape="square" interactive={false} />}
+                    status={impDraft.status}
+                    label={impDraft.status === 'streaming'
+                      ? (impDraft.original.trim()
+                        ? `Writing ${impDraft.card.name}'s reply from your script…`
+                        : `Writing ${impDraft.card.name}'s next reply…`)
+                      : impDraft.status === 'error'
+                        ? 'Impersonate failed. Regen or Decline.'
+                        : `Draft ready — Accept posts it as ${impDraft.card.name}.`}
+                    script={impDraft.original.trim()
+                      ? <>{impDraft.card.name} follows your script exactly: <em>{impDraft.original}</em></>
+                      : <>No script — {impDraft.card.name} decides from the scene</>}
+                    error={impDraft.error || 'Impersonate failed. Check Connections / model, then Regen.'}
+                    draft={impDraft.draft}
+                    busy={busy}
+                    regenTitle="Re-draft from whatever is in the box right now"
+                    lengthId="impersonate-length"
+                    length={impLength}
+                    onLength={setImpLengthPersist}
+                    onDecline={declineImpersonate}
+                    onRegen={() => void regenImpersonate()}
+                    onAccept={() => void acceptImpersonate()}
+                    onConnections={() => setDrawer('api')}
+                  />
+                )}
+              </SoftReveal>
+
+              <SoftReveal show={!!note} gap={8}>
+                {note && (
+                  <p
+                    key={note.text}
+                    className={`t-caption chat-note m-fade${note.tone === 'danger' ? ' is-danger' : ''}`}
+                    role={note.tone === 'danger' ? 'alert' : 'status'}
+                  >
+                    {note.text}
+                  </p>
+                )}
+              </SoftReveal>
+            </div>
             {/*
               Same width as chat content above (760):
               [ yellow zone = format frame ][ white zone = full remaining = input + mic + send ]
@@ -4159,13 +4401,15 @@ export function ChatPage() {
                   aria-label={`Capitalization mode: ${CAPS_LABEL[capsMode]}`}
                   onClick={cycleCapsMode}
                 >
-                  {capsMode === 'words' ? (
-                    <span className="composer-caps-label">Aa</span>
-                  ) : capsMode === 'sentences' ? (
-                    <span className="composer-caps-label">A.</span>
-                  ) : (
-                    <CaseSensitive size={15} />
-                  )}
+                  <span key={capsMode} className="chat-glyph m-fade">
+                    {capsMode === 'words' ? (
+                      <span className="composer-caps-label">Aa</span>
+                    ) : capsMode === 'sentences' ? (
+                      <span className="composer-caps-label">A.</span>
+                    ) : (
+                      <CaseSensitive size={15} />
+                    )}
+                  </span>
                 </button>
                 <button
                   type="button"
@@ -4183,13 +4427,15 @@ export function ChatPage() {
                   onClick={() => void proofreadDraft()}
                   disabled={proofread.busy || (!input.trim() && proofread.undo === null)}
                 >
-                  {proofread.busy ? (
-                    <GlobeLoader size={15} title="Fixing spelling" />
-                  ) : proofread.undo !== null ? (
-                    <Undo2 size={15} />
-                  ) : (
-                    <SpellCheck size={15} />
-                  )}
+                  <span key={proofread.busy ? 'busy' : proofread.undo !== null ? 'undo' : 'check'} className="chat-glyph m-fade">
+                    {proofread.busy ? (
+                      <GlobeLoader size={15} title="Fixing spelling" />
+                    ) : proofread.undo !== null ? (
+                      <Undo2 size={15} />
+                    ) : (
+                      <SpellCheck size={15} />
+                    )}
+                  </span>
                 </button>
               </div>
 
@@ -4228,20 +4474,19 @@ export function ChatPage() {
                     onText={insertDictation}
                     onStatus={(msg) => {
                       // Only surface useful mic feedback (errors / loading). Success is the text in the box.
-                      if (/fail|error|denied|not available|too short|No speech|Downloading|Loading|Preparing|Whisper ready|Listening|Transcrib/i.test(msg)) {
-                        setSlashNote(msg);
-                        window.setTimeout(() => {
-                          setSlashNote((cur) => (cur === msg ? '' : cur));
-                        }, /fail|error|denied|not available|too short|No speech/i.test(msg) ? 4000 : 2500);
+                      if (/fail|error|denied|not available|too short|No speech|could not|Installing|speech ready|Downloading|Loading|Preparing|Whisper ready|Listening|Transcrib/i.test(msg)) {
+                        const bad = /fail|error|denied|not available|too short|No speech|could not/i.test(msg);
+                        say(msg, bad ? 4000 : 2500, bad ? 'danger' : 'info');
                       }
                     }}
                   />
                   {/* Anything running is stoppable — including the Director thinking
                       between replies, which used to leave no way out but waiting. */}
-                  {busy || directorDeciding ? (
+                  <span className="m-stack composer-send-slot">
                     <button
                       type="button"
                       className="btn btn-secondary btn-sm"
+                      data-off={busy || directorDeciding ? undefined : true}
                       onClick={stopGeneration}
                       title={directorDeciding && !busy
                         ? 'Stop — cancel the Turn Director and take the turn back'
@@ -4249,9 +4494,9 @@ export function ChatPage() {
                     >
                       Stop
                     </button>
-                  ) : (
                     <button
                       type="button"
+                      data-off={busy || directorDeciding ? true : undefined}
                       className={[
                         'btn btn-primary btn-sm',
                         group ? 'send-with-avatar' : '',
@@ -4287,7 +4532,7 @@ export function ChatPage() {
                               initial={{ scale: 0.5, opacity: 0, rotate: -12 }}
                               animate={{ scale: 1, opacity: 1, rotate: 0 }}
                               exit={{ scale: 0.5, opacity: 0, rotate: 12 }}
-                              transition={{ type: 'spring', stiffness: 480, damping: 28 }}
+                              transition={spring.quick}
                             >
                               {sendAvatarSrc ? (
                                 <img src={sendAvatarSrc} alt="" />
@@ -4302,7 +4547,7 @@ export function ChatPage() {
                       )}
                       Send
                     </button>
-                  )}
+                  </span>
                 </div>
               </div>
             </div>
@@ -4322,7 +4567,7 @@ export function ChatPage() {
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            transition={{ duration: 0.2 }}
+            transition={fade.slow}
             onClick={() => setRail(null)}
           />
         )}
@@ -4333,15 +4578,17 @@ export function ChatPage() {
             initial={isMobile ? { x: '100%' } : { width: 0, opacity: 0 }}
             animate={isMobile ? { x: 0 } : { width: RAIL_WIDTH, opacity: 1 }}
             exit={isMobile ? { x: '100%' } : { width: 0, opacity: 0 }}
-            transition={{ duration: 0.32, ease: RAIL_EASE }}
+            transition={spring.quick}
             style={{ overflow: 'hidden' }}
           >
             <div className="chat-right-rail-inner">
-              <div className="rail-tabs">
+              <div ref={railTabs} className="rail-tabs m-underline" role="tablist">
                 {(['world', 'cast', 'tune', 'inspector', 'director', 'note', 'timeline'] as RailTab[]).map((t) => (
                   <button
                     key={t}
                     type="button"
+                    role="tab"
+                    aria-selected={rail === t}
                     className="rail-tab"
                     data-active={rail === t || undefined}
                     onClick={() => setRail(t)}
@@ -4359,7 +4606,8 @@ export function ChatPage() {
                   <X size={18} strokeWidth={2} />
                 </button>
               </div>
-              <div className="chat-right-body">
+              {/* Keyed: each tab arrives softly and starts at its own top. */}
+              <div key={rail} className="chat-right-body m-fade">
                 {rail === 'world' && chatId && (
                   <WorldPanel
                     chatId={chatId}
@@ -4388,6 +4636,9 @@ export function ChatPage() {
                     onPatchGroup={patchGroup}
                     onAddMember={(c) => addGroupMember(c)}
                     onRemoveMember={(c) => removeGroupMember(c)}
+                    onTypeGroup={typeGroup}
+                    onFlushTyped={saveTyped.flush}
+                    pendingMembers={pendingMembers}
                     onAnalyzeStyle={analyzeStyle}
                     styleBusy={styleBusy}
                     onSaveStyle={saveStyleProfile}
@@ -4400,6 +4651,7 @@ export function ChatPage() {
                 )}
                 {rail === 'director' && meta && (
                   <DirectorConsole
+                    key={meta.id}
                     compact
                     meta={meta}
                     onSave={saveDirector}
@@ -4409,16 +4661,19 @@ export function ChatPage() {
                         ? async (hint) => {
                             if (!group.genesisEnabled) {
                               setError('Turn on Genesis under Members first.');
-                              return;
+                              return false;
                             }
                             try {
-                              setSlashNote('Genesis drafting…');
+                              say('Genesis drafting…');
                               const g = await api.genesis(chatId!, hint);
+                              if (chatIdRef.current !== chatId) return false;
                               setGenesis(g);
-                              setSlashNote('');
+                              unsay('Genesis drafting…');
+                              return true;
                             } catch (err: any) {
                               setError(err.message);
-                              setSlashNote('');
+                              unsay('Genesis drafting…');
+                              return false;
                             }
                           }
                         : undefined
@@ -4427,13 +4682,16 @@ export function ChatPage() {
                 )}
                 {rail === 'note' && meta && (
                   <AuthorsNotePanel
+                    key={meta.id}
                     meta={meta}
                     onChange={(authorsNote) => {
-                      setMeta({ ...meta, authorsNote });
+                      setMeta((m) => (m && m.id === meta.id ? { ...m, authorsNote } : m));
                     }}
                     onCommit={async (authorsNote) => {
-                      setMeta(await api.updateChat(meta.id, { authorsNote: authorsNote?.text?.trim() ? authorsNote : undefined }));
+                      // The answer is not copied back: it would overwrite newer typing.
+                      await api.updateChat(meta.id, { authorsNote: authorsNote?.text?.trim() ? authorsNote : undefined });
                     }}
+                    onLost={(reason) => setError(`Author's Note was not saved: ${reason}`)}
                   />
                 )}
                 {rail === 'timeline' && (
@@ -4447,7 +4705,7 @@ export function ChatPage() {
                     filterForkMessageId={timelineForkFilterMsgId}
                     onClearForkFilter={() => setTimelineForkFilterMsgId(null)}
                     onSelectMessage={scrollToMessage}
-                    onCheckpoint={(name) => void saveBranch(name ?? '')}
+                    onCheckpoint={(name) => saveBranch(name ?? '')}
                     onBranchFromMessage={(id) => void branchFromMessage(id)}
                     onRestore={(id) => void restoreBranch(id)}
                     onRename={(id, name) => void renameTimelineFork(id, name)}
@@ -4461,15 +4719,100 @@ export function ChatPage() {
         )}
       </AnimatePresence>
 
-      {genesis && <GenesisReveal draft={genesis} onAccept={acceptGenesis} onDiscard={() => setGenesis(null)} />}
-      {phoneOpen && meta && (
-        <PhoneOverlay key={meta.id} chatId={meta.id} chatTitle={meta.title} avatars={phoneAvatars} onClose={() => setPhoneOpen(false)} />
-      )}
+      <Presence>
+        {genesis && <GenesisReveal key={genesis.card.id} draft={genesis} onAccept={acceptGenesis} onDiscard={() => setGenesis(null)} />}
+      </Presence>
+      <Presence>
+        {phoneOpen && meta && (
+          <PhoneOverlay key={meta.id} chatId={meta.id} chatTitle={meta.title} avatars={phoneAvatars} onClose={() => setPhoneOpen(false)} />
+        )}
+      </Presence>
     </div>
   );
 }
 
 // ---------------- panels ----------------
+
+/** Review card shared by Write Me, Narrator and Impersonate. */
+function DraftPanel({
+  icon, status, label, script, error, draft, busy, regenTitle, lengthId, length,
+  onLength, onDecline, onRegen, onAccept, onConnections,
+}: {
+  icon: ReactNode;
+  status: 'streaming' | 'ready' | 'error';
+  label: string;
+  script: ReactNode;
+  error: string;
+  draft: string;
+  busy: boolean;
+  regenTitle: string;
+  lengthId: string;
+  length: DraftLength;
+  onLength: (next: DraftLength) => void;
+  onDecline: () => void;
+  onRegen: () => void;
+  onAccept: () => void;
+  onConnections: () => void;
+}) {
+  return (
+    <div className={`draft-panel${status === 'error' ? ' is-error' : ''}`}>
+      <div className="draft-bar">
+        {icon}
+        <span key={label} className="t-caption m-fade" style={{ flex: 1 }} role="status">{label}</span>
+        <button type="button" className="btn btn-ghost btn-sm" disabled={busy} onClick={onDecline}>
+          Decline
+        </button>
+        <button type="button" className="btn btn-secondary btn-sm" disabled={busy} title={regenTitle} onClick={onRegen}>
+          Regen
+        </button>
+        <button
+          type="button"
+          className="btn btn-primary btn-sm"
+          disabled={busy || !draft.trim() || status === 'error'}
+          onClick={onAccept}
+        >
+          Accept
+        </button>
+      </div>
+      {/* Shell holds the column; the inner body scrolls so a long draft stays readable. */}
+      <div className="draft-body-shell">
+        <div className="draft-body">
+          <div className="draft-body-pad">
+            <p className="t-caption" style={{ marginBottom: 6 }}>{script}</p>
+            <SoftReveal show={status === 'error'}>
+              <div className="draft-error" role="alert">
+                {error}
+                <button type="button" className="btn btn-ghost btn-sm chat-draft-fix" onClick={onConnections}>
+                  Open Connections
+                </button>
+              </div>
+            </SoftReveal>
+            {(draft || status === 'streaming') && (
+              <div className="draft-text">{draft || (busy ? '…' : '')}</div>
+            )}
+            <DraftLengthRail id={lengthId} value={length} disabled={busy} onChange={onLength} />
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** A field whose stored form differs from what is being typed (lists, clamped numbers). */
+function TypedInput({ value, onType, ...rest }: Omit<InputHTMLAttributes<HTMLInputElement>, 'value' | 'onChange' | 'onBlur'> & {
+  value: string;
+  onType: (text: string) => void;
+}) {
+  const [local, setLocal] = useState<string | null>(null);
+  return (
+    <input
+      {...rest}
+      value={local ?? value}
+      onChange={(e) => { setLocal(e.target.value); onType(e.target.value); }}
+      onBlur={() => setLocal(null)}
+    />
+  );
+}
 
 /**
  * The draft length rail — one control, two tools.
@@ -4568,10 +4911,12 @@ function readStoredRichness(): AuthorsNoteRichness {
   }
 }
 
-function AuthorsNotePanel({ meta, onChange, onCommit }: {
+function AuthorsNotePanel({ meta, onChange, onCommit, onLost }: {
   meta: ChatMeta;
   onChange: (n: ChatMeta['authorsNote']) => void;
   onCommit: (n: ChatMeta['authorsNote']) => Promise<void>;
+  /** A last save on the way out failed, after this panel could no longer say so. */
+  onLost: (reason: string) => void;
 }) {
   const note = meta.authorsNote;
   const [seed, setSeed] = useState(note?.text ?? '');
@@ -4579,6 +4924,29 @@ function AuthorsNotePanel({ meta, onChange, onCommit }: {
   const [aiBusy, setAiBusy] = useState(false);
   const [aiError, setAiError] = useState('');
   const [richness, setRichness] = useState<AuthorsNoteRichness>(readStoredRichness);
+  const [saveState, setSaveState] = useState<'' | 'saving' | 'saved' | 'error'>('');
+  const unsaved = useRef<ChatMeta['authorsNote'] | null>(null);
+  const leaving = useRef({ onCommit, onLost });
+  leaving.current = { onCommit, onLost };
+
+  async function commit(next: ChatMeta['authorsNote']) {
+    unsaved.current = null;
+    setSaveState('saving');
+    try {
+      await onCommit(next);
+      setSaveState('saved');
+    } catch {
+      unsaved.current ??= next; // newer typing wins over a failed older save
+      setSaveState('error');
+    }
+  }
+
+  // Closing the panel or changing chats without leaving the field still saves it.
+  useEffect(() => () => {
+    const next = unsaved.current;
+    unsaved.current = null;
+    if (next) void leaving.current.onCommit(next).catch((err: any) => leaving.current.onLost(err?.message ?? 'no connection'));
+  }, []);
 
   // Keep seed field in sync when note loads/changes from outside (unless drafting)
   useEffect(() => {
@@ -4622,7 +4990,7 @@ function AuthorsNotePanel({ meta, onChange, onCommit }: {
     if (!draft?.text.trim()) return;
     const next = patchNote(draft.text.trim());
     onChange(next);
-    void onCommit(next);
+    void commit(next);
     setSeed(draft.text.trim());
     setDraft(null);
   }
@@ -4637,7 +5005,18 @@ function AuthorsNotePanel({ meta, onChange, onCommit }: {
       <p className="t-caption" style={{ marginBottom: 12 }}>
         Author&apos;s Note for this chat only. Type a seed, set how long the expansion should be, then use AI — it reads your input, the character cards, and the story so far.
       </p>
-      <label className="field-label">Note text</label>
+      {/* Status shares the label's line, so saving never shifts the controls below. */}
+      <div className="chat-note-head">
+        <label className="field-label">Note text</label>
+        {saveState && (
+          <span key={saveState} className={`t-caption m-fade chat-save-state${saveState === 'error' ? ' is-danger' : ''}`} role={saveState === 'error' ? 'alert' : 'status'}>
+            {saveState === 'saving' ? 'Saving…' : saveState === 'saved' ? 'Saved' : 'Not saved.'}
+            {saveState === 'error' && (
+              <button type="button" className="btn btn-ghost btn-sm" onClick={() => void commit(patchNote(seed))}>Retry</button>
+            )}
+          </span>
+        )}
+      </div>
       <textarea
         className="textarea"
         rows={6}
@@ -4645,9 +5024,10 @@ function AuthorsNotePanel({ meta, onChange, onCommit }: {
         onChange={(e) => {
           setSeed(e.target.value);
           onChange(patchNote(e.target.value));
+          if (!draft) unsaved.current = patchNote(e.target.value);
         }}
         onBlur={() => {
-          if (!draft) void onCommit(patchNote(seed));
+          if (!draft) void commit(patchNote(seed));
         }}
         placeholder="Seed or full note — e.g. “keep tension high, she distrusts him”…"
         disabled={aiBusy}
@@ -4699,18 +5079,21 @@ function AuthorsNotePanel({ meta, onChange, onCommit }: {
           aria-label="Expand author's note with AI"
           onClick={() => void runAiExpand()}
         >
-          {aiBusy ? <GlobeLoader size={16} title="Writing note" /> : <IconAi size={16} />}
+          <AiGlyph busy={aiBusy} size={16} />
         </button>
-        <span className="t-caption an-ai-hint">
+        <span key={aiBusy ? 'busy' : 'idle'} className="t-caption an-ai-hint m-fade">
           {aiBusy
             ? `Writing ${AUTHORS_NOTE_RICHNESS[richness].label.toLowerCase()} note from seed, cards, and story…`
             : 'AI expand — seed + cards + story so far'}
         </span>
       </div>
       <SoftReveal show={!!aiError} gap={0}>
-        <p className="t-caption" style={{ color: 'var(--danger)', marginTop: 8 }}>{aiError}</p>
+        <p className="t-caption chat-save-state is-danger" role="alert" style={{ marginTop: 8 }}>
+          {aiError}
+          <button type="button" className="btn btn-ghost btn-sm" disabled={aiBusy} onClick={() => void runAiExpand()}>Retry</button>
+        </p>
       </SoftReveal>
-      <SoftReveal show={!!draft} gap={0}>
+      <SoftReveal show={!!draft} gap={0} still={status === 'streaming'}>
         {draft && (
           <div className="an-draft-panel" style={{ marginTop: 12 }}>
             <div className="an-draft-bar">
@@ -4751,15 +5134,12 @@ function AuthorsNotePanel({ meta, onChange, onCommit }: {
             type="number"
             min={0}
             value={note?.depth ?? 4}
-            onChange={(e) =>
-              onChange({
-                text: seed,
-                depth: Number(e.target.value),
-                interval: note?.interval ?? 1,
-                role: note?.role ?? 'system',
-              })
-            }
-            onBlur={() => void onCommit(patchNote(seed))}
+            onChange={(e) => {
+              const next = { ...patchNote(seed), depth: Number(e.target.value) };
+              unsaved.current = next;
+              onChange(next);
+            }}
+            onBlur={() => void commit(patchNote(seed))}
           />
         </div>
         <div>
@@ -4769,15 +5149,12 @@ function AuthorsNotePanel({ meta, onChange, onCommit }: {
             type="number"
             min={1}
             value={note?.interval ?? 1}
-            onChange={(e) =>
-              onChange({
-                text: seed,
-                depth: note?.depth ?? 4,
-                interval: Number(e.target.value),
-                role: note?.role ?? 'system',
-              })
-            }
-            onBlur={() => void onCommit(patchNote(seed))}
+            onChange={(e) => {
+              const next = { ...patchNote(seed), interval: Number(e.target.value) };
+              unsaved.current = next;
+              onChange(next);
+            }}
+            onBlur={() => void commit(patchNote(seed))}
           />
         </div>
       </div>
@@ -4793,7 +5170,7 @@ function AuthorsNotePanel({ meta, onChange, onCommit }: {
             role: e.target.value as 'system' | 'user' | 'assistant',
           };
           onChange(authorsNote);
-          void onCommit(authorsNote);
+          void commit(authorsNote);
         }}
       >
         <option value="system">System</option>
@@ -4874,7 +5251,7 @@ function CharacterSheet({ char }: { char: CharacterCard }) {
 
 function CastPanel({
   group, members, youId, soloChar, characterPool, onToggleMute, onPatchGroup, onAddMember, onRemoveMember,
-  onAnalyzeStyle, styleBusy, onSaveStyle, onOpenCharacter,
+  onAnalyzeStyle, styleBusy, onSaveStyle, onOpenCharacter, onTypeGroup, onFlushTyped, pendingMembers,
 }: {
   group: Group | null;
   members: CharacterCard[];
@@ -4884,6 +5261,10 @@ function CastPanel({
   characterPool: CharacterCard[];
   onToggleMute: (id: string) => void;
   onPatchGroup: (p: Partial<Group>) => void;
+  onTypeGroup: (p: Partial<Group>) => void;
+  /** Leaving a typed field sends it now. */
+  onFlushTyped: () => void;
+  pendingMembers: string[];
   onAddMember: (c: CharacterCard) => void | Promise<void>;
   onRemoveMember: (c: CharacterCard) => void | Promise<void>;
   onAnalyzeStyle: () => void;
@@ -4913,7 +5294,7 @@ function CastPanel({
   }
   if (!group) return null;
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }} onBlur={onFlushTyped}>
       <div>
         <p className="field-label">This chat’s members</p>
         <p className="t-caption" style={{ marginBottom: 10 }}>
@@ -4934,7 +5315,7 @@ function CastPanel({
           {members.map((m) => {
             const muted = group.disabledMembers.includes(m.id);
             return (
-              <div key={m.id} className={`cast-member-row${muted ? ' is-muted' : ''}`}>
+              <div key={m.id} data-member={m.id} className={`cast-member-row m-fade${muted ? ' is-muted' : ''}`}>
                 <Avatar src={m.avatar} name={m.name} characterId={m.id} size={28} />
                 <button
                   type="button"
@@ -4960,9 +5341,10 @@ function CastPanel({
                     className="chip"
                     style={{ height: 22 }}
                     title={`Remove ${m.name}`}
+                    disabled={pendingMembers.length > 0}
                     onClick={() => void onRemoveMember(m)}
                   >
-                    Remove
+                    {pendingMembers.includes(m.id) ? <GlobeLoader size={12} title="Removing" /> : 'Remove'}
                   </button>
                 )}
               </div>
@@ -4994,11 +5376,11 @@ function CastPanel({
               </span>
             </span>
           </label>
-          {group.genesisEnabled && (
+          <SoftReveal show={group.genesisEnabled}>
             <p className="t-caption" style={{ marginTop: 8, color: 'var(--accent)' }}>
               Active — scans after you send · also via Director → Summon
             </p>
-          )}
+          </SoftReveal>
         </div>
 
         <label style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '4px 0', cursor: 'pointer' }}>
@@ -5016,14 +5398,14 @@ function CastPanel({
           <option value="append_disabled">Append disabled</option>
         </select>
         <label className="field-label" style={{ marginTop: 10 }}>Auto-advance delay (seconds, 0 = off)</label>
-        <input
+        <TypedInput
           className="input"
           type="number"
           min={0}
           max={120}
-          value={group.autoModeDelay ?? 0}
-          onChange={(e) => onPatchGroup({
-            autoModeDelay: Math.max(0, Math.min(120, Number(e.target.value) || 0)),
+          value={String(group.autoModeDelay ?? 0)}
+          onType={(text) => onTypeGroup({
+            autoModeDelay: Math.max(0, Math.min(120, Number(text) || 0)),
           })}
         />
         <p className="t-caption">
@@ -5031,28 +5413,28 @@ function CastPanel({
           the next turn. Type or press Stop to take it back. It pauses on its own after{' '}
           {AUTO_ADVANCE_CAP} turns so a scene cannot run all night.
         </p>
-        {(group.generationMode === 'append') && (
-          <>
+        <SoftReveal show={group.generationMode === 'append'}>
+          <div>
             <label className="field-label" style={{ marginTop: 10 }}>Join prefix</label>
             <input className="input" value={group.generationModeJoinPrefix ?? ''}
-              onChange={(e) => onPatchGroup({ generationModeJoinPrefix: e.target.value })} />
+              onChange={(e) => onTypeGroup({ generationModeJoinPrefix: e.target.value })} />
             <label className="field-label" style={{ marginTop: 10 }}>Join suffix</label>
             <input className="input" value={group.generationModeJoinSuffix ?? ''}
-              onChange={(e) => onPatchGroup({ generationModeJoinSuffix: e.target.value })} />
-          </>
-        )}
+              onChange={(e) => onTypeGroup({ generationModeJoinSuffix: e.target.value })} />
+          </div>
+        </SoftReveal>
       </div>
       <div>
         <p className="field-label">Art Style Profile</p>
         {group.styleProfile ? (
-          <div className="panel" style={{ padding: 12, display: 'flex', flexDirection: 'column', gap: 8 }}>
+          <div className="panel m-fade" style={{ padding: 12, display: 'flex', flexDirection: 'column', gap: 8 }}>
             <label className="field-label">Medium</label>
             <input className="input" value={group.styleProfile.medium} onChange={(e) => onSaveStyle({ medium: e.target.value })} />
             <label className="field-label">Keywords (comma-separated)</label>
-            <input
+            <TypedInput
               className="input"
               value={group.styleProfile.keywords.join(', ')}
-              onChange={(e) => onSaveStyle({ keywords: e.target.value.split(',').map((s) => s.trim()).filter(Boolean) })}
+              onType={(text) => onSaveStyle({ keywords: text.split(',').map((s) => s.trim()).filter(Boolean) })}
             />
             <label className="field-label">Palette</label>
             <input className="input" value={group.styleProfile.palette ?? ''} onChange={(e) => onSaveStyle({ palette: e.target.value })} />
@@ -5063,7 +5445,10 @@ function CastPanel({
           <p className="t-caption">Not analyzed yet. Genesis and scene images use this to match your group&apos;s art.</p>
         )}
         <button type="button" className="btn btn-secondary btn-sm" style={{ marginTop: 8 }} onClick={onAnalyzeStyle} disabled={styleBusy}>
-          {styleBusy ? 'Analyzing…' : group.styleProfile ? 'Re-analyze (vision)' : 'Analyze Style'}
+          <span className="m-stack">
+            <span data-off={styleBusy ? true : undefined}>{group.styleProfile ? 'Re-analyze (vision)' : 'Analyze Style'}</span>
+            <span data-off={styleBusy ? undefined : true}>Analyzing…</span>
+          </span>
         </button>
       </div>
     </div>
@@ -5122,7 +5507,9 @@ function InspectorPanel({ data, maxContext }: {
             <span className="t-caption">{it.role}</span>
             <span className="t-caption" style={{ minWidth: 40, textAlign: 'right' }}>{it.tokens}t</span>
           </button>
-          {open === i && <p className="t-caption" style={{ whiteSpace: 'pre-wrap', marginTop: 6 }}>{it.preview}</p>}
+          <SoftReveal show={open === i}>
+            <p className="t-caption" style={{ whiteSpace: 'pre-wrap', marginTop: 6 }}>{it.preview}</p>
+          </SoftReveal>
         </div>
       ))}
     </div>
@@ -5142,7 +5529,7 @@ interface SwipeControls {
 }
 
 function MessageRow({
-  msg, avatar, characterId, editing, editText, setEditText, onEdit, onSaveEdit, onDelete, onHide, onCancelEdit,
+  msg, avatar, characterId, editing, editText, setEditText, saving, saveError, onEdit, onSaveEdit, onDelete, onHide, onCancelEdit,
   onTag, canTag, tagged, changed,
   onBranch, branchDisabled, isTip, branchCount, onOpenBranches,
   displayText, streamingInPlace, generating, swipeControls, selected, onSelect,
@@ -5153,6 +5540,8 @@ function MessageRow({
   editing: boolean;
   editText: string;
   setEditText: (s: string) => void;
+  saving: boolean;
+  saveError: string;
   onEdit: () => void;
   onSaveEdit: () => void;
   onDelete: () => void;
@@ -5199,7 +5588,7 @@ function MessageRow({
       {(branchCount ?? 0) > 0 && onOpenBranches && (
         <button
           type="button"
-          className="msg-branch-count"
+          className="msg-branch-count m-fade"
           onClick={(e) => {
             e.stopPropagation();
             onOpenBranches();
@@ -5299,13 +5688,13 @@ function MessageRow({
         onClick={onSelect}
       >
         {editing ? (
-          <MessageEditor value={editText} onChange={setEditText} onSave={onSaveEdit} onCancel={onCancelEdit} onTag={onTag} />
+          <MessageEditor value={editText} onChange={setEditText} onSave={onSaveEdit} onCancel={onCancelEdit} onTag={onTag} saving={saving} error={saveError} />
         ) : (
           <>
             {generating && !displayText ? (
               <div className="gen-pulse t-caption"><GlobeLoader size={14} /> Generating variant…</div>
             ) : (
-              <div className={streamingInPlace ? 'caret msg-swipe-in' : undefined}>
+              <div data-msg-body className={streamingInPlace ? 'caret msg-swipe-in' : undefined}>
                 <FormattedMessage text={displayText} />
               </div>
             )}
@@ -5344,7 +5733,7 @@ function MessageRow({
             <span className="t-caption" style={{ color: 'var(--accent)' }}>System</span>
           )}
           {msg.hiddenFromPrompt && (
-            <span className="t-caption" style={{ color: 'var(--ink-faint)' }}>Hidden</span>
+            <span className="t-caption m-fade" style={{ color: 'var(--ink-faint)' }}>Hidden</span>
           )}
           {msg.extra?.genesis && (
             <span className="t-caption" style={{ color: 'var(--accent)' }}>New arrival</span>
@@ -5355,13 +5744,13 @@ function MessageRow({
           {actions}
         </div>
         {editing ? (
-          <MessageEditor value={editText} onChange={setEditText} onSave={onSaveEdit} onCancel={onCancelEdit} onTag={onTag} />
+          <MessageEditor value={editText} onChange={setEditText} onSave={onSaveEdit} onCancel={onCancelEdit} onTag={onTag} saving={saving} error={saveError} />
         ) : (
           <>
             {generating && !displayText ? (
               <div className="gen-pulse t-caption"><GlobeLoader size={14} /> Generating variant…</div>
             ) : (
-              <div className={streamingInPlace ? 'caret msg-swipe-in' : undefined}>
+              <div data-msg-body className={streamingInPlace ? 'caret msg-swipe-in' : undefined}>
                 <FormattedMessage text={displayText} />
               </div>
             )}

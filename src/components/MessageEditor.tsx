@@ -9,9 +9,12 @@ import { Tag } from 'lucide-react';
 import type { MessageStyleSettings } from '@shared/types';
 import { ensureForcedMessageStyle } from '@shared/engine/messageStyle';
 import { useApp } from '../store';
+import { GlobeLoader } from './GlobeLoader';
+import { SoftReveal } from './SoftReveal';
 
-export function MessageEditor({ value, onChange, onSave, onCancel, onTag }: {
+export function MessageEditor({ value, onChange, onSave, onCancel, onTag, saving = false, error = '' }: {
   value: string; onChange: (s: string) => void; onSave: () => void; onCancel: () => void; onTag: () => void;
+  saving?: boolean; error?: string;
 }) {
   const box = useRef<HTMLTextAreaElement>(null);
   const style = useApp((s) => s.settings?.messageStyle);
@@ -33,16 +36,24 @@ export function MessageEditor({ value, onChange, onSave, onCancel, onTag }: {
           {value.split(/(\*[^*]+\*|(?<!\w)_[^_]+_(?!\w))/g).map((s, i) => (i % 2
             ? <span key={i} style={{ color: s[0] === '*' ? colors.action : colors.thought }}>{s}</span> : s))}{'\n'}
         </div>
-        <textarea ref={box} className="fmt-msg t-body-lg" aria-label="Edit message" value={value} spellCheck
+        <textarea ref={box} className="fmt-msg t-body-lg" aria-label="Edit message" value={value} spellCheck readOnly={saving}
           onChange={(e) => onChange(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); onSave(); }
-            if (e.key === 'Escape') { e.nativeEvent.stopPropagation(); onCancel(); }
+            if (e.key === 'Escape') { e.nativeEvent.stopPropagation(); if (!saving) onCancel(); }
           }} />
       </div>
+      <SoftReveal show={!!error}>
+        <p className="t-caption chat-save-state is-danger" role="alert" style={{ padding: '6px 13px 0' }}>{error}</p>
+      </SoftReveal>
       <div className="msg-editor-foot">
-        <button type="button" className="btn btn-primary btn-sm" onClick={onSave} title="Ctrl+Enter">Save</button>
-        <button type="button" className="btn btn-ghost btn-sm" onClick={onCancel} title="Esc">Cancel</button>
+        <button type="button" className="btn btn-primary btn-sm" onClick={onSave} disabled={saving} title="Ctrl+Enter">
+          <span className="m-stack">
+            <span data-off={saving ? true : undefined}>Save</span>
+            <span data-off={saving ? undefined : true}><GlobeLoader size={13} title="Saving" /></span>
+          </span>
+        </button>
+        <button type="button" className="btn btn-ghost btn-sm" onClick={onCancel} disabled={saving} title="Esc">Cancel</button>
         <button type="button" className="btn btn-secondary btn-sm msg-editor-tag" onClick={onTag} title="Tell the assistant what to change"><Tag size={14} /> Tag</button>
       </div>
     </div>

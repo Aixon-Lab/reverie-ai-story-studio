@@ -3,6 +3,7 @@
  * thread it was asked in: opening another thread neither shows it there nor
  * stops it.
  */
+import { collapse } from '../../lib/motion';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { TAG_THREAD, type AssistantEdit, type AssistantStep, type AssistantThread, type AssistantThreadInfo, type AssistantTurn, type AssistantView } from '@shared/assistant';
 import { assistantApi, streamAssistant } from '../../api';
@@ -31,6 +32,12 @@ export function useAssistant(open: boolean) {
   const [live, setLive] = useState<Live | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [drafts, setDrafts] = useState<Draft[]>([]);
+  /** The question being typed. It lives here so closing the window keeps it. */
+  const [input, setInput] = useState('');
+  /** A thread is being fetched; the conversation is unknown until it arrives. */
+  const [opening, setOpening] = useState(false);
+  const openingNow = useRef(false);
+  const [listState, setListState] = useState<'loading' | 'ready' | 'failed'>('loading');
   const draftsNow = useRef<Draft[]>([]);
   const keepDrafts = useCallback((next: Draft[]) => { draftsNow.current = next; setDrafts(next); }, []);
   const stopper = useRef<(() => void) | null>(null);
@@ -41,17 +48,23 @@ export function useAssistant(open: boolean) {
     try {
       const list = (await assistantApi.threads()).filter((t) => t.id !== TAG_THREAD);
       setThreads(list);
+      setListState('ready');
       return list;
-    } catch { return []; /* the list can wait; asking still works */ }
+    } catch {
+      setListState((s) => (s === 'ready' ? s : 'failed'));
+      return []; /* the list can wait; asking still works */
+    }
   }, []);
 
   const go = useCallback(async (id: string | null) => {
     setCurrent(id); shown.current = id; setError(null); setTurns([]);
+    openingNow.current = !!id; setOpening(!!id);
     if (!id) return;
     try {
       const t = await assistantApi.thread(id);
       if (shown.current === id) setTurns(t.turns);
     } catch (err: any) { if (shown.current === id) setError(err?.message ?? 'That thread could not be opened.'); }
+    if (shown.current === id) { openingNow.current = false; setOpening(false); }
   }, []);
 
   const started = useRef(false);
@@ -68,9 +81,11 @@ export function useAssistant(open: boolean) {
   }, [open, refresh, go]);
   useEffect(() => () => stopper.current?.(), []);
 
-  const ask = useCallback((question: string, view: AssistantView, retry = false) => {
+  /** False if the question was not taken, so the words stay in the box. */
+  const ask = useCallback((question: string, view: AssistantView, retry = false): boolean => {
     const q = question.trim();
-    if (!q || stopper.current) return;
+    // A thread still on its way would overwrite the question when it lands.
+    if (!q || stopper.current || openingNow.current) return false;
     const threadId = shown.current;
     setError(null);
     setTurns((t) => {
@@ -102,11 +117,13 @@ export function useAssistant(open: boolean) {
       onError: (m) => finish(mine.text, true, m),
       onAbort: () => finish(mine.text, true),
     });
+    return true;
   }, [refresh]);
 
   const mark = useCallback(async (turnId: string, messageId: string, state: 'applied' | 'undone') => {
     setTurns((t) => t.map((x) => (x.id === turnId ? { ...x, edits: x.edits?.map((e) => (e.messageId === messageId ? { ...e, state } : e)) } : x)));
-    await assistantApi.setEdit(turnId, messageId, state).catch(() => undefined);
+    try { await assistantApi.setEdit(turnId, messageId, state); }
+    catch { setError(`The message was changed, but the assistant could not note it as ${state === 'applied' ? 'applied' : 'undone'}.`); }
   }, []);
   useEffect(() => {
     const closed = (messageId: string, saved: boolean) => {
@@ -135,12 +152,13 @@ export function useAssistant(open: boolean) {
     await mark(turnId, edit.messageId, state);
   }, [keepDrafts, mark]);
 
-  const change = useCallback(async (question: string, where: string) => {
+  /** Resolves false when nothing was changed, so the instruction can be offered again. */
+  const change = useCallback(async (question: string, where: string): Promise<boolean> => {
     const q = question.trim();
     const { tags, bridge } = useTags.getState();
-    if (!q || stopper.current || !bridge) return;
+    if (!q || stopper.current || openingNow.current || !bridge) return false;
     const tagged = tags.flatMap((t) => { const text = bridge.read(t.messageId); return text?.trim() ? [{ ...t, text }] : []; });
-    if (!tagged.length) { setError('Tag a message first.'); return; }
+    if (!tagged.length) { setError('Tag a message first.'); return false; }
     setError(null);
     const asked = local('user', q, { tags: tagged.map((t) => ({ chatId: bridge.chatId, ...t })) });
     setTurns((t) => [...t, asked]);
@@ -152,9 +170,13 @@ export function useAssistant(open: boolean) {
       if (shown.current === TAG_THREAD) setTurns((t) => [...t.filter((x) => x.id !== asked.id), ...out.turns]);
       stopper.current = null; setLive(null);
       for (const turn of out.turns) for (const e of turn.edits ?? []) await place(turn.id, e, 'applied');
+      return true;
     } catch (err: any) {
       stopper.current = null; setLive(null);
+      // Nothing was changed: take the unanswered request back out.
+      if (shown.current === TAG_THREAD) setTurns((t) => t.filter((x) => x.id !== asked.id));
       if (shown.current === TAG_THREAD && !abort.signal.aborted) setError(err?.message ?? 'The change could not be made.');
+      return false;
     }
   }, [place]);
 
@@ -171,6 +193,7 @@ export function useAssistant(open: boolean) {
   const remove = async (id: string) => {
     stopIf(id);
     try { await assistantApi.remove(id); } catch (err: any) { setError(err?.message ?? 'That could not be deleted.'); return; }
+    await collapse(document.querySelector(`[data-thread="${CSS.escape(id)}"]`));
     if (shown.current === id) void go(null);
     void refresh();
   };
@@ -182,13 +205,20 @@ export function useAssistant(open: boolean) {
   };
   const rename = async (id: string, title: string) => {
     if (!title.trim()) return;
+    const before = threads.find((t) => t.id === id)?.title;
+    if (before === title.trim()) return;
     setThreads((l) => l.map((t) => (t.id === id ? { ...t, title: title.trim() } : t)));
-    await assistantApi.rename(id, title.trim()).catch(() => undefined);
+    try { await assistantApi.rename(id, title.trim()); }
+    catch (err: any) {
+      setThreads((l) => l.map((t) => (t.id === id && before !== undefined ? { ...t, title: before } : t)));
+      setError(err?.message ?? 'That thread could not be renamed.');
+    }
     void refresh();
   };
 
   return {
     threads, current, turns, drafts, error, busy: !!live,
+    input, setInput, opening, listState, refresh,
     /** The answer being written, when it belongs to the thread on screen. */
     live: live && live.threadId === current ? live : null,
     go, ask, change, place, stop, clear, remove, removeAll, rename,

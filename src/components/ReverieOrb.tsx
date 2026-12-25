@@ -11,6 +11,7 @@ import { useLocation } from 'react-router-dom';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import { TAG_THREAD } from '@shared/assistant';
 import { IconAi } from './Icons';
+import { MS, fade, spring } from '../lib/motion';
 import { useApp } from '../store';
 import { useTags } from '../lib/tags';
 import { AssistantPanel } from './assistant/AssistantPanel';
@@ -36,7 +37,6 @@ const POP_W = 384;
 const POP_H = 580;
 const BIG_W = 1040;
 const BIG_H = 820;
-const SPRING = { type: 'spring' as const, stiffness: 420, damping: 32, mass: 0.7 };
 
 export function ReverieOrb() {
   const location = useLocation();
@@ -164,7 +164,8 @@ export function ReverieOrb() {
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
+      // A dialog or field inside already used it.
+      if (e.key !== 'Escape' || e.defaultPrevented) return;
       if (busy) {
         stop();
         return;
@@ -263,6 +264,15 @@ export function ReverieOrb() {
   const winAt = moving ?? (big ? bigAt : chrome.at);
   const winPos = keep(winAt ?? (big ? { x: (vw - winW) / 2, y: (vh - winH) / 2 } : { x: popPlace.left, y: popPlace.top }));
   const place = { left: winPos.x, top: winPos.y, width: winW, height: winH };
+  // The frame only travels when it is made larger or smaller. Dragging it and
+  // resizing the browser track one to one.
+  const [travelling, setTravelling] = useState(false);
+  useEffect(() => {
+    if (!travelling) return;
+    const t = setTimeout(() => setTravelling(false), MS.spring);
+    return () => clearTimeout(t);
+  }, [travelling, big]);
+  const frameMove = travelling && !moving ? spring.base : { duration: 0 };
 
   /** The window moves by its header. */
   const onHeadDown = (e: React.PointerEvent<HTMLElement>) => {
@@ -324,7 +334,7 @@ export function ReverieOrb() {
           width: size,
           height: size,
         }}
-        transition={instant ? { duration: 0 } : SPRING}
+        transition={instant ? { duration: 0 } : spring.quick}
       >
         <span className="reverie-orb-ring" />
         <span className="reverie-orb-face">
@@ -342,22 +352,23 @@ export function ReverieOrb() {
           role="dialog"
           aria-label="Reverie Assistant"
           style={{
-            ...place,
             // Hidden rather than closed while the button is dragged, so nothing typed is lost.
             visibility: dragging ? 'hidden' : undefined,
             transformOrigin: big || winAt ? '50% 50%' : `${popPlace.originX} ${popPlace.originY}`,
           }}
-          initial={reduced ? { opacity: 0 } : { opacity: 0, scale: 0.92, y: 8 }}
-          animate={{ opacity: 1, scale: 1, y: 0 }}
-          exit={reduced ? { opacity: 0 } : { opacity: 0, scale: 0.96, y: 6 }}
-          transition={reduced ? { duration: 0.12 } : { duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
+          initial={reduced ? { ...place, opacity: 0 } : { ...place, opacity: 0, scale: 0.94, y: 8 }}
+          animate={{ ...place, opacity: 1, scale: 1, y: 0 }}
+          exit={reduced ? { opacity: 0, transition: fade.fast } : { opacity: 0, scale: 0.97, y: 6, transition: fade.fast }}
+          transition={reduced
+            ? { default: fade.fast, left: { duration: 0 }, top: { duration: 0 }, width: { duration: 0 }, height: { duration: 0 } }
+            : { default: spring.quick, opacity: fade.base, left: frameMove, top: frameMove, width: frameMove, height: frameMove }}
         >
           <AssistantPanel
             a={assistant}
             view={view}
             wide={big && !isMobile && winW > 720}
             big={big}
-            onBig={() => { setBigAt(null); setChrome((c) => ({ ...c, expanded: !big })); }}
+            onBig={() => { setTravelling(true); setBigAt(null); setChrome((c) => ({ ...c, expanded: !big })); }}
             onClose={() => setOpen(false)}
             onHeadDown={onHeadDown}
           />

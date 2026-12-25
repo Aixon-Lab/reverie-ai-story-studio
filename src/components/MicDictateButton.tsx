@@ -125,7 +125,7 @@ export function MicDictateButton({ disabled, onText, onLiveText, onStatus, langu
   async function install() {
     setInstalling(true);
     onStatus?.('Installing the browser speech pack…');
-    const ok = await installDeviceSpeech(lang);
+    const ok = await installDeviceSpeech(lang).catch(() => false);
     setInstalling(false);
     setCanInstall(!ok);
     if (ok) {
@@ -162,15 +162,17 @@ export function MicDictateButton({ disabled, onText, onLiveText, onStatus, langu
         disabled={disabled || isBusy}
         onClick={() => void (isRecording ? stop() : start())}
       >
-        {isBusy ? (
-          <GlobeLoader size={16} title="Working" />
-        ) : isRecording ? (
-          <Square size={14} fill="currentColor" />
-        ) : phase === 'error' ? (
-          <MicOff size={16} />
-        ) : (
-          <Mic size={16} />
-        )}
+        <span key={isBusy ? 'busy' : isRecording ? 'rec' : phase === 'error' ? 'error' : 'idle'} className="chat-glyph m-fade">
+          {isBusy ? (
+            <GlobeLoader size={16} title="Working" />
+          ) : isRecording ? (
+            <Square size={14} fill="currentColor" />
+          ) : phase === 'error' ? (
+            <MicOff size={16} />
+          ) : (
+            <Mic size={16} />
+          )}
+        </span>
         {phase === 'loading' && progress > 0 && progress < 1 && (
           <span className="composer-mic-pct" aria-hidden>{Math.round(progress * 100)}</span>
         )}
@@ -179,7 +181,7 @@ export function MicDictateButton({ disabled, onText, onLiveText, onStatus, langu
       {canInstall && !isRecording && (
         <button
           type="button"
-          className="composer-mic-install"
+          className="composer-mic-install m-fade"
           title={`Install your browser's on-device speech pack for ${lang} — instant dictation, no model download, still fully local`}
           onClick={() => void install()}
           disabled={installing}

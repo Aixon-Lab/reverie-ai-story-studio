@@ -85,6 +85,9 @@ function file(key: string): string {
   return path.join(DATA_DIR, 'retrieval', `${key}.json`);
 }
 
+/** Held in memory at once, across conversations: about 16,000 passages, 65 MB at 1024 dimensions. */
+const READY_SHARDS = 128;
+
 export const disabledEmbedder = (): Embedder => ({ disabled: true, state: 'idle', warm() {}, dispose() {}, async embed() { return []; } });
 
 export class ArchiveRetrieval {
@@ -95,6 +98,12 @@ export class ArchiveRetrieval {
   private failureUntil = 0;
   private locks = new Map<string, Promise<unknown>>();
   private sourceRevisions = new Map<string, number>();
+  /**
+   * Shards already decrypted, parsed and checked against their own hash. They are
+   * immutable, so the only cost of a search is the arithmetic; reading them from
+   * disk every turn was some thirty times slower. Emptied when the vault locks.
+   */
+  private ready = new Map<string, { chunk: Chunk; vector: Float32Array }[]>();
   constructor(private store: Store = fileStore, private embedder: Embedder = disabledEmbedder(),
     private unlocked: () => boolean = () => vaultState() !== 'locked') {}
 
@@ -109,13 +118,14 @@ export class ArchiveRetrieval {
   clear(): void {
     this.epoch++;
     clearTimeout(this.timer); this.timer = undefined;
-    this.plans.clear(); this.embedder.dispose();
+    this.plans.clear(); this.ready.clear(); this.embedder.dispose();
   }
 
   async forget(chatId: string): Promise<void> {
     const key = hash(chatId);
     this.sourceRevisions.set(key, (this.sourceRevisions.get(key) ?? 0) + 1);
     this.plans.delete(key);
+    for (const id of this.ready.keys()) if (id.startsWith(`${key}/`)) this.ready.delete(id);
     await this.serial(key, async () => {
       const manifest = await this.store.read(`${key}/manifest`, emptyManifest(this.identity)).catch(() => emptyManifest(this.identity));
       if (validManifest(manifest, this.identity, this.dimensions)) for (const id of Object.keys(manifest.shards)) {
@@ -272,10 +282,19 @@ export class ArchiveRetrieval {
       if (epoch !== this.epoch || !this.unlocked()) return finish();
       const ranked = Object.entries(plan.manifest.shards).map(([id, d]) => ({ id,
         score: Math.max(...d.representatives.flatMap(v => vectors.map(q => dot(q, v)))) }))
-        .sort((a, b) => b.score - a.score || a.id.localeCompare(b.id)).slice(0, 16);
+        .sort((a, b) => b.score - a.score || a.id.localeCompare(b.id)).slice(0, READY_SHARDS);
       const hits: { chunk: Chunk; score: number }[] = [];
       for (const { id } of ranked) {
         if (performance.now() - searchStart >= deadlineMs || epoch !== this.epoch || !this.unlocked()) break;
+        const cached = this.ready.get(`${key}/${id}`);
+        if (cached) {
+          status.searchedShards++;
+          for (const row of cached) {
+            const score = Math.max(...vectors.map(v => dot(v, row.vector)));
+            if (score >= (this.embedder.remote ? 0.35 : 0.65)) hits.push({ chunk: row.chunk, score });
+          }
+          continue;
+        }
         const shard = await this.store.read<Shard | null>(`${key}/${id}`, null).catch(() => null);
         if (!shard || shard.version !== INDEX_VERSION || shard.model !== this.identity
           || !Array.isArray(shard.rows) || shard.rows.length > SHARD_SIZE
@@ -284,6 +303,10 @@ export class ArchiveRetrieval {
           continue;
         }
         status.searchedShards++;
+        if (epoch === this.epoch && this.unlocked() && this.plans.get(key) === plan && shard.rows.every(r => Array.isArray(r.vector) && r.vector.length === this.dimensions && r.vector.every(Number.isFinite))) {
+          this.ready.set(`${key}/${id}`, shard.rows.map(r => ({ chunk: r.chunk, vector: Float32Array.from(r.vector) })));
+          while (this.ready.size > READY_SHARDS) this.ready.delete(this.ready.keys().next().value!);
+        }
         for (const row of shard.rows) {
           if (!Array.isArray(row.vector) || row.vector.length !== this.dimensions || row.vector.some(n => !Number.isFinite(n))) {
             delete plan.manifest.shards[id]; status.incomplete = true; continue;

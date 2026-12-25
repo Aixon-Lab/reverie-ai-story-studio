@@ -13,7 +13,7 @@ import { recordContextReceipt } from '../lib/contextReceipts';
 import { buildPrompt, type BuildInput } from '../../shared/engine/promptBuilder';
 import { bookToEntries } from '../../shared/codec/lorebook';
 import {
-  narratorCard, storyDirectorInjection, turnDirectorPrompt, parseTurnDecision,
+  narratorCard, worldCard, storyDirectorInjection, turnDirectorPrompt, parseTurnDecision,
   genesisPrompt, genesisNeedScanPrompt, imageDirectorPrompt, summarizerPrompt, authorsNoteExpandPrompt,
   authorsNoteExpandRetryPrompt, authorsNoteNeedsRetry, authorsNoteWordCount, clampAuthorsNoteRichness,
   AUTHORS_NOTE_RICHNESS,
@@ -59,6 +59,11 @@ import { decideSpeaker, decideGenesisNeed } from '../decisions/workflows';
 import { decisionResponseGuidance } from '../decisions/response';
 import { composePhoneContext } from '../../shared/phone';
 import { loadPhone } from '../phone/store';
+import { composeWorldContext, worldBeatInstruction } from '../../shared/world/compose';
+import { liveCues } from '../../shared/world/engine';
+import { castId, type WorldMark } from '../../shared/world/types';
+import { growMinds, mindForTurn } from '../mind/service';
+import { turnTheWorld, worldForTurn, type TurnWorld } from '../world/service';
 import {
   chatSkillState, decisionFromTag, prepareSkillTurn, scoutSkills, type SkillTurn,
 } from '../skills/service';
@@ -146,7 +151,7 @@ async function gatherContext(chatId: string, speakerId?: string) {
 // ---------- main generation (SSE) ----------
 
 generate.post('/generate', async (req, res) => {
-  const { chatId, speakerId, generationType, mode, hint, targetMessageId, draftLength, draft } = req.body as {
+  const { chatId, speakerId, generationType, mode, hint, targetMessageId, draftLength, draft, world: worldAsk } = req.body as {
     chatId: string;
     speakerId?: string;
     generationType?: 'normal' | 'continue' | 'impersonate' | 'suggest_user' | 'narrate';
@@ -159,6 +164,8 @@ generate.post('/generate', async (req, res) => {
     draft?: boolean;
     /** Swipe/continue target; defaults to last message. Must be tip after deep-swipe prepare. */
     targetMessageId?: string;
+    /** Narrator seat only: deliver this cue, or let this walk-on answer. */
+    world?: WorldMark;
   };
   if (!chatId) {
     return res.status(400).json({ error: 'chatId is required.' });
@@ -297,12 +304,62 @@ generate.post('/generate', async (req, res) => {
       speakerCharacterId: ownerView ? null : card.id, speakerName: ownerView ? 'the narrator' : card.name, now: Date.now(),
     });
   } catch { phoneContext = ''; }
+  /**
+   * The living world, folded to exactly this transcript. A world that cannot be
+   * read is no world: it must never stop a reply.
+   */
+  let turnWorld: TurnWorld | null = null;
+  try { turnWorld = await worldForTurn(chatId, history); } catch (err) { console.error('[world] unreadable, continuing without it:', err); }
+  const swiped = mode === 'swipe' ? ctx.history.at(-1) : undefined;
+  let worldMark: WorldMark | undefined = isNarrator ? swiped?.extra?.world ?? (mode === 'swipe' ? undefined : worldAsk) : undefined;
+  const worldOwner = playAsName ?? persona.name;
+  let worldContext = '';
+  let worldBeat: string | undefined;
+  if (turnWorld) {
+    const { state, unread } = turnWorld;
+    if (!worldMark) {
+      worldContext = composeWorldContext(state, {
+        personId: isNarrator || generationType === 'suggest_user' ? null : castId(card.id), ownerName: worldOwner, messages: history, unread,
+      });
+    } else {
+      const { cueId } = worldMark;
+      const cue = cueId ? liveCues(state, history, 'beat').find((c) => c.id === cueId) : undefined;
+      const speaker = !worldMark.cueId && worldMark.personId ? state.people[worldMark.personId] : undefined;
+      if (cue || speaker) {
+        worldBeat = worldBeatInstruction(state, {
+          cue, speaker, ownerName: worldOwner, castNames: memberCards.map((c) => c.name).filter((n) => n !== worldOwner), unread,
+        });
+        // Settle who it brings on now, so the message carries them even if the world is reset later.
+        if (cue?.personId) worldMark.personId = cue.personId;
+      }
+    }
+  }
+  // Asking again for an old beat after its world was switched off, or its walk-on joined the cast: an ordinary narrator line will do.
+  if (worldMark && !worldBeat && swiped) worldMark = undefined;
+  if (worldMark && !worldBeat) {
+    return res.status(409).json({ error: 'That moment has passed.', code: 'world_stale' });
+  }
+  /**
+   * What the newest message does to whoever answers it. Arithmetic, plus at most
+   * one decision-model call, and none on a retry. Never stops a reply.
+   */
+  let mindContext = '';
+  if (settings.brain?.enabled !== false && meta.brain?.enabled !== false && !isNarrator && !isDraftTurn
+    && (!generationType || generationType === 'normal' || generationType === 'continue')) {
+    const pending = new AbortController();
+    const gone = () => pending.abort();
+    res.once('close', gone);
+    try { mindContext = (await mindForTurn(settings, chatId, card, history, pending.signal))?.text ?? ''; }
+    catch (err) { console.error('[mind] unreadable, continuing without it:', err); }
+    finally { res.off('close', gone); }
+    if (pending.signal.aborted || res.destroyed) return;
+  }
   const buildInputFor = (brainText?: string, skills?: { block?: string; selector?: string }): BuildInput => ({
     preset,
     modelContext: modelLimit.contextTokens,
     reservedOutput: outputCap,
     continuityIndex,
-    card: isNarrator ? narratorCard() : card,
+    card: worldBeat ? worldCard() : isNarrator ? narratorCard() : card,
     persona,
     history: generationType === 'continue' ? history : history,
     wiEntries,
@@ -330,6 +387,9 @@ generate.post('/generate', async (req, res) => {
     skillSelector: skills?.selector,
     decisionGuidance,
     phoneContext,
+    worldContext,
+    mindContext,
+    worldBeat,
     wiSettings: {
       scanDepth: settings.wiSettings.depth,
       budgetPercent: settings.wiSettings.budgetPercent,
@@ -403,6 +463,8 @@ generate.post('/generate', async (req, res) => {
           presetMaxContext: effectivePresetContext(preset, modelLimit.contextTokens),
           fixedPromptTokens: plan.fixedTokens + (plan.context.sections.continuity ?? 0),
           director: meta.director,
+          omitMoment: !!mindContext,
+          omitIntention: !!turnWorld?.state.people[castId(card.id)]?.want,
         });
       }
     } catch (err) {
@@ -424,7 +486,8 @@ generate.post('/generate', async (req, res) => {
 
   // Appraise from this speaker's retained perspective, after recall and budget
   // allocation. Never hand the classifier raw brains or another character's mind.
-  if (settings.decisionsEnabled === true && !isNarrator && !isDraftTurn && mode !== 'swipe'
+  // Stock guidance phrases would compete with what the living world says this person wants.
+  if (settings.decisionsEnabled === true && !turnWorld && !mindContext && !isNarrator && !isDraftTurn && mode !== 'swipe'
     && (!generationType || generationType === 'normal')) {
     const pending = new AbortController();
     const disconnected = () => pending.abort();
@@ -761,7 +824,7 @@ generate.post('/generate', async (req, res) => {
       persona.name,
       ...memberCards.map((c) => c.name),
       'Narrator',
-    ]);
+    ], !!worldBeat);
   }
   full = applyRegexScripts(full, settings.regexScripts ?? [], 'ai_output', { forDisplay: true });
   full = sanitizeAiOutput(full, reasoningWrappers);
@@ -820,6 +883,11 @@ generate.post('/generate', async (req, res) => {
     } catch {
       /* fall through */
     }
+  }
+
+  if (worldBeat && !full.trim()) {
+    send('error', { message: 'The world had nothing to add just now.' });
+    return res.end();
   }
 
   if (isNarrator && !full.trim()) {
@@ -984,6 +1052,7 @@ generate.post('/generate', async (req, res) => {
   const modelExtra = {
     model: settings.textConnection.model,
     ...(hiddenReasoning ? { reasoning: hiddenReasoning } : {}),
+    ...(worldBeat && worldMark ? { world: { cueId: worldMark.cueId, personId: worldMark.personId } } : {}),
   };
 
   if (generationType === 'continue' && history.length > 0) {
@@ -1071,7 +1140,11 @@ generate.post('/generate', async (req, res) => {
   // background: let every character in the scene consolidate what just happened
   maybeConsolidateBrains(chatId).catch((e) => console.error('[brain] consolidation failed', e));
   armSkillsInBackground();
+  // background: everyone who is not in this scene gets on with their day
+  moveWorld(chatId);
 });
+
+const moveWorld = (chatId: string) => { turnTheWorld(chatId).catch((e) => console.error('[world] could not move on', e)); };
 
 /**
  * Commit an accepted Impersonate draft.
@@ -1143,6 +1216,7 @@ generate.post('/impersonate/commit', async (req, res) => {
 
     maybeSummarize(chatId).catch((e) => console.error('summarize failed', e));
     maybeConsolidateBrains(chatId).catch((e) => console.error('[brain] consolidation failed', e));
+    moveWorld(chatId);
   } catch (err: any) {
     res.status(500).json({ error: err?.message ?? 'Could not post the impersonated message.' });
   }
@@ -1185,6 +1259,7 @@ generate.post('/narrate/commit', async (req, res) => {
     // out of accepted narration must still summarise and form memory.
     maybeSummarize(chatId).catch((e) => console.error('summarize failed', e));
     maybeConsolidateBrains(chatId).catch((e) => console.error('[brain] consolidation failed', e));
+    moveWorld(chatId);
   } catch (err: any) {
     res.status(500).json({ error: err?.message ?? 'Could not post the narration.' });
   }
@@ -1247,6 +1322,9 @@ async function maybeConsolidateBrains(chatId: string): Promise<void> {
   }
 
   const conn = settings.utilityConnection ?? settings.textConnection;
+
+  // Whoever has no past yet gets the one their card implies, before anything is remembered through them.
+  await growMinds(settings, await Promise.all(characterIds.map((id) => loadCharacter(id)))).catch(() => undefined);
 
   for (const characterId of characterIds) {
     try {
@@ -1324,7 +1402,7 @@ function cleanAiReply(
  * Narrator post-clean: drop leading speaker labels and cut if the model slipped into RP dialogue.
  * Keeps pure third-person prose; empty result lets the caller fall back.
  */
-function cleanNarratorReply(text: string, castNames: string[]): string {
+function cleanNarratorReply(text: string, castNames: string[], mayQuote = false): string {
   let t = (text ?? '').trim();
   if (!t) return t;
   const names = [...new Set(castNames.map((n) => (n ?? '').trim()).filter(Boolean))];
@@ -1354,7 +1432,7 @@ function cleanNarratorReply(text: string, castNames: string[]): string {
   }
 
   // Pure quoted dialogue with no narrative prose → reject
-  if (/^["'“][^"'”]+["'”]\s*$/.test(t)) return '';
+  if (!mayQuote && /^["'“][^"'”]+["'”]\s*$/.test(t)) return '';
 
   return t.trim();
 }

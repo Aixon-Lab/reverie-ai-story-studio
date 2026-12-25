@@ -21,6 +21,7 @@ import { BrandLogo } from './BrandLogo';
 import { PageLoader } from './GlobeLoader';
 import { useConfirm } from './ConfirmDialog';
 import { characterBlurb, groupBlurb } from '../lib/characterBlurb';
+import { storyFontFamily } from '../lib/storyFont';
 import { isLayoutQa, useIsMobile } from '../lib/useMediaQuery';
 
 export function Shell({ children }: { children: ReactNode }) {
@@ -49,6 +50,15 @@ export function Shell({ children }: { children: ReactNode }) {
       delete root.dataset.chatBgCustom;
     }
   }, [settings?.appearance?.chatBackground]);
+
+  // Reading choices (Appearance > Reading) apply to story text only.
+  useEffect(() => {
+    const root = document.documentElement;
+    const { storyFont, storySize } = settings?.appearance ?? {};
+    const family = storyFontFamily(storyFont);
+    if (family) root.style.setProperty('--story-font', family); else root.style.removeProperty('--story-font');
+    if (storySize) root.style.setProperty('--story-size', `${storySize}px`); else root.style.removeProperty('--story-size');
+  }, [settings?.appearance?.storyFont, settings?.appearance?.storySize]);
 
   // Keep the composer above the iOS/Android keyboard without shifting desktop layout.
   useEffect(() => {
@@ -166,7 +176,8 @@ function LeftRail({ isMobile, navOpen, onClose }: { isMobile: boolean; navOpen: 
   const chatId = location.pathname.startsWith('/chat/') ? decodeURIComponent(location.pathname.slice(6)) : undefined;
   const onCreator = location.pathname.startsWith('/creator')
     || location.pathname.startsWith('/character')
-    || location.pathname.startsWith('/mind');
+    || location.pathname.startsWith('/mind')
+    || location.pathname.startsWith('/skills');
   const { chats, characters, groups, refreshChats, refreshGroups, toggleDrawer, openDrawer } = useApp();
   const [collapsed, setCollapsed] = useState(false);
   const [search, setSearch] = useState('');
@@ -321,7 +332,7 @@ function LeftRail({ isMobile, navOpen, onClose }: { isMobile: boolean; navOpen: 
               key={c.id}
               onClick={() => nav(`/chat/${c.id}`)}
               title={c.title}
-              style={{ background: 'none', border: 'none', cursor: 'pointer', opacity: chatId === c.id ? 1 : 0.55, padding: 0 }}
+              style={{ background: 'none', border: 'none', cursor: 'pointer', opacity: chatId === c.id ? 1 : 0.8, padding: 0 }}
             >
               <Avatar src={chatAvatar(c)} name={c.title} size={36} interactive={false} />
             </button>
@@ -709,7 +720,7 @@ function TopBar({
           title={hasKey ? 'Open API connection' : 'No API key set — open API'}
         >
           <span className="status-dot" data-ok={hasKey || undefined} />
-          {settings.textConnection.model.split('/').pop()}
+          <span className="model-chip-name">{settings.textConnection.model.split('/').pop()}</span>
         </button>
       )}
     </header>

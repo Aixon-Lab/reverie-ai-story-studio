@@ -7,6 +7,7 @@
  */
 import { useEffect, useRef, useState } from 'react';
 import { Check, ExternalLink } from 'lucide-react';
+import { Range } from '../Range';
 import { GlobeLoader } from '../GlobeLoader';
 import { DrawerHeader } from './DrawerHost';
 import { useNavigate } from 'react-router-dom';
@@ -181,8 +182,7 @@ export function BrainDrawer({ onClose }: { onClose: () => void }) {
             Consolidate every <b>{shown.updateEveryMessages}</b>{' '}
             {shown.updateEveryMessages === 1 ? 'message' : 'messages'}
           </span>
-          <input
-            type="range"
+          <Range
             min={1}
             max={40}
             value={shown.updateEveryMessages}
@@ -221,8 +221,7 @@ export function BrainDrawer({ onClose }: { onClose: () => void }) {
             Memory may use <b>{Math.round(shown.shareOfContext * 100)}%</b>{' '}
             <em>hard maximum {Math.round(MAX_SHARE * 100)}%</em>
           </span>
-          <input
-            type="range"
+          <Range
             min={0}
             max={Math.round(MAX_SHARE * 100)}
             value={Math.round(shown.shareOfContext * 100)}

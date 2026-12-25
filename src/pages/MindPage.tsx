@@ -11,16 +11,18 @@
  *   Story    chapters → memories in time, with the emotional trace
  *   Log      every consolidation pass, so nothing the engine did is a mystery
  */
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
-  Activity, Brain, Clock, Gauge, MessageSquare, Network, Pin, RotateCcw,
+  Activity, Brain, ChevronLeft, ChevronRight, Clock, Gauge, MessageSquare, Network, Pin, RotateCcw,
   ScrollText, Search, Trash2, TriangleAlert, Users,
 } from 'lucide-react';
 import {
   api, type BrainAuditEntry, type BrainGraph, type BrainGraphNode, type BrainJob,
   type BrainNodeDetail, type BrainRecallHit, type BrainSummary, type ModelLimits,
 } from '../api';
+import { LifePanel } from '../components/mind/LifePanel';
+import { PaceControl, SettingRow, ShareControl, ToggleRow } from '../components/mind/SettingRow';
 import { BrainJobProgress } from '../components/BrainJobProgress';
 import {
   EmotionArc, GoalBars, KindBars, PeopleMatrix, PolarityBar, TemperamentRadar, TraitTable, VitalsStrip, type TraitRow,
@@ -29,11 +31,12 @@ import { IconAi } from '../components/Icons';
 import { GlobeLoader } from '../components/GlobeLoader';
 import { useApp } from '../store';
 import { Avatar } from '../components/Avatar';
+import { useMergedSave } from '../lib/useMergedSave';
 import { MemoryGraph, MEMORY_EDGE_COLORS } from '../components/MemoryGraph';
 import { useConfirm } from '../components/ConfirmDialog';
 import { LearnedSkillsPanel } from '../components/LearnedSkillsPanel';
 
-type Tab = 'network' | 'psyche' | 'story' | 'learning' | 'log';
+type Tab = 'network' | 'life' | 'psyche' | 'story' | 'learning' | 'log';
 
 const KIND_LABEL: Record<string, string> = {
   episodic: 'Episodes',
@@ -71,6 +74,9 @@ export function MindPage() {
   const [tab, setTab] = useState<Tab>((params.get('tab') as Tab) || 'network');
   const [mode, setMode] = useState<'2d' | '3d'>('3d');
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const networkRef = useRef<HTMLDivElement>(null);
+  /* On narrow windows the whole tab scrolls; bring the opened memory into view. */
+  useEffect(() => { if (selectedId) networkRef.current?.scrollTo({ top: 0 }); }, [selectedId]);
   const [detail, setDetail] = useState<BrainNodeDetail | null>(null);
   const [kindFilter, setKindFilter] = useState<Set<string>>(new Set());
   const [showForgotten, setShowForgotten] = useState(true);
@@ -250,11 +256,15 @@ export function MindPage() {
    * snapped back to its old value, and nothing anywhere explained why — which
    * is indistinguishable from the setting not working at all.
    */
-  async function patchConfig(patch: Record<string, unknown>) {
-    if (!chatId || !characterId || !graph) return;
+  function patchConfig(patch: Record<string, unknown>) {
+    setGraph((g) => g && ({ ...g, config: { ...g.config, ...patch } }));
+    saveConfig(patch);
+  }
+
+  const saveConfig = useMergedSave<Record<string, unknown>>(async (patch) => {
+    if (!chatId || !characterId) return;
     try {
       const next = await api.brain.config(chatId, characterId, patch);
-      setGraph({ ...graph, config: next });
       const l = await api.brain.limits({
         share: next.shareOfContext, reservedOutput: 1024, chatId, characterId,
       }).catch(() => null);
@@ -263,7 +273,7 @@ export function MindPage() {
       setError(err?.message ?? 'Could not save that setting.');
       await load();
     }
-  }
+  });
 
   async function patchNode(nodeId: string, patch: Record<string, unknown>) {
     if (!chatId || !characterId) return;
@@ -302,7 +312,7 @@ export function MindPage() {
   return (
     <div className="mind-page">
       <header className="mind-head">
-        <button className="icon-btn" onClick={() => nav(-1)} title="Back">‹</button>
+        <button className="icon-btn mind-back" onClick={() => nav(-1)} title="Back"><ChevronLeft size={20} /></button>
         <Avatar src={card?.avatar} name={name} characterId={characterId} size={40} />
         <div className="mind-head-meta">
           <h1 className="mind-title">{name}</h1>
@@ -318,10 +328,14 @@ export function MindPage() {
             >
               <Users size={12} /> Whole cast
             </button>
-            <span>
-              {graph
-                ? `${graph.nodes.length} memories · ${graph.edges.length} connections · ${graph.people.length} people known`
-                : 'no memory yet'}
+            <span className="mind-stats">
+              {graph ? (
+                <>
+                  <b>{graph.nodes.length} memories</b>
+                  <b>{graph.edges.length} connections</b>
+                  <b>{graph.people.length} {graph.people.length === 1 ? 'person' : 'people'} known</b>
+                </>
+              ) : 'no memory yet'}
             </span>
           </p>
         </div>
@@ -330,6 +344,7 @@ export function MindPage() {
         <div className="mind-tabs">
           {([
             ['network', 'Network', Network],
+            ['life', 'Life', Users],
             ['psyche', 'Psyche', Brain],
             ['story', 'Story', Clock],
             ['learning', 'Learned skills', Activity],
@@ -359,7 +374,9 @@ export function MindPage() {
         </div>
       )}
 
-      {isEmpty && tab !== 'learning' && (
+      {tab === 'life' && chatId && characterId && <LifePanel chatId={chatId} characterId={characterId} name={name} />}
+
+      {isEmpty && tab !== 'learning' && tab !== 'life' && (
         <div className="mind-empty">
           <Brain size={32} strokeWidth={1.4} />
           {/* While a run is going this is not an empty mind, it is a mind mid-read. */}
@@ -398,7 +415,7 @@ export function MindPage() {
       )}
 
       {graph && !isEmpty && tab === 'network' && (
-        <div className="mind-network">
+        <div className="mind-network" ref={networkRef}>
           <aside className="mind-side">
             <section className="mind-block">
               <p className="field-label">Search memory</p>
@@ -485,25 +502,6 @@ export function MindPage() {
                 </div>
               )}
             </section>
-
-            <section className="mind-block">
-              <p className="field-label">Legend</p>
-              <ul className="mind-legend">
-                <li><span className="dot" style={{ background: 'hsl(38 60% 50%)' }} /> good feeling</li>
-                <li><span className="dot" style={{ background: 'hsl(352 70% 50%)' }} /> painful</li>
-                <li><span className="dot dot-ring" /> ring = arousal</li>
-                <li><span className="dot dot-halo" /> halo = permanent</li>
-                <li><span className="dot dot-pulse" /> pulsing = intrusive</li>
-                <li><span className="dot dot-ghost" /> faint = forgotten</li>
-              </ul>
-              <div className="mind-legend-edges">
-                {Object.entries(MEMORY_EDGE_COLORS).slice(0, 8).map(([kind, color]) => (
-                  <span key={kind} className="mind-edge-key">
-                    <i style={{ background: color }} /> {kind.replace(/_/g, ' ')}
-                  </span>
-                ))}
-              </div>
-            </section>
           </aside>
 
           <div className="mind-canvas-wrap">
@@ -524,6 +522,23 @@ export function MindPage() {
               onSelect={setSelectedId}
               showForgotten={showForgotten}
             />
+            <div className="mind-canvas-foot">
+              <ul className="mind-legend">
+                <li><span className="dot" style={{ background: 'hsl(38 60% 50%)' }} /> good feeling</li>
+                <li><span className="dot" style={{ background: 'hsl(352 70% 50%)' }} /> painful</li>
+                <li><span className="dot dot-ring" /> ring = arousal</li>
+                <li><span className="dot dot-halo" /> halo = permanent</li>
+                <li><span className="dot dot-pulse" /> pulsing = intrusive</li>
+                <li><span className="dot dot-ghost" /> faint = forgotten</li>
+              </ul>
+              <div className="mind-legend-edges">
+                {Object.entries(MEMORY_EDGE_COLORS).slice(0, 8).map(([kind, color]) => (
+                  <span key={kind} className="mind-edge-key">
+                    <i style={{ background: color }} /> {kind.replace(/_/g, ' ')}
+                  </span>
+                ))}
+              </div>
+            </div>
           </div>
 
           <aside className="mind-inspector">
@@ -533,8 +548,8 @@ export function MindPage() {
                   Click any memory to open it — its full record, why it is (or is not) available right now,
                   and everything it is wired to.
                 </p>
-                <BudgetPanel graph={graph} limits={limits} onChange={patchConfig} />
                 <CadencePanel graph={graph} onChange={patchConfig} busy={busyLabel} onUpdate={runUpdate} />
+                <BudgetPanel graph={graph} limits={limits} onChange={patchConfig} />
               </div>
             )}
             {selectedId && (
@@ -644,15 +659,16 @@ export function MindIndex() {
         <p className="t-caption">No conversations yet — start a chat and memory begins forming on its own.</p>
       )}
 
-      <div className="mind-index-grid" style={{ gridTemplateColumns: '1fr' }}>
+      <div className="mind-index-grid">
         {rows.map(({ chat, cast, brains }) => (
-          <section key={chat.id} className="mind-index-group">
-            <div className="mind-index-group-head">
-              <h2>{chat.title}</h2>
-              <span className="t-caption">
-                {chat.groupId ? `group · ${cast.length} present` : 'solo'} ·
-                {' '}updated {new Date(chat.updatedAt).toLocaleDateString()}
-              </span>
+          <section key={chat.id} className="mind-index-card">
+            <header className="mind-index-card-head">
+              <div>
+                <h2 title={chat.title}>{chat.title}</h2>
+                <p className="t-caption">
+                  {chat.groupId ? `Group of ${cast.length}` : 'Solo'} · {new Date(chat.updatedAt).toLocaleDateString()}
+                </p>
+              </div>
               {/* The cast's memory as a whole — settings for everyone in the scene. */}
               <button
                 className="mind-chatlink"
@@ -661,7 +677,7 @@ export function MindIndex() {
               >
                 <Users size={12} /> Whole cast
               </button>
-            </div>
+            </header>
             <div className="mind-index-faces">
               {cast.map((c) => {
                 const s = brains.get(c.id);
@@ -672,13 +688,12 @@ export function MindIndex() {
                     onClick={() => nav(`/mind/${encodeURIComponent(chat.id)}/${encodeURIComponent(c.id)}`)}
                     title={`Open ${c.name}'s mind for “${chat.title}”`}
                   >
-                    <Avatar src={c.avatar} name={c.name} characterId={c.id} size={30} interactive={false} />
+                    <Avatar src={c.avatar} name={c.name} characterId={c.id} size={34} interactive={false} />
                     <span className="mind-index-face-meta">
                       <b>{c.name}</b>
-                      <span>
-                        {s ? `${s.counts.total} memories · ${s.mood.label}` : 'no memory yet'}
-                      </span>
+                      <span>{s ? `${s.counts.total} memories · ${s.mood.label}` : 'No memory yet'}</span>
                     </span>
+                    <ChevronRight size={15} />
                   </button>
                 );
               })}
@@ -940,16 +955,7 @@ function BudgetPanel({
 
       <p className="t-caption">These are ceilings, not the last prompt allocation. Recent complete messages and scene evidence are protected before optional memory and skills.</p>
       {lastRequest && <p className="t-caption">Last assembled request ({new Date(lastRequest.at).toLocaleTimeString()}): {lastRequest.context.includedMessageIds.length} complete messages | memory {(lastRequest.context.sections.brain ?? 0).toLocaleString()} | skills {(lastRequest.context.sections.skills ?? 0).toLocaleString()} | input {lastRequest.context.totalTokens.toLocaleString()} / {lastRequest.context.inputBudget.toLocaleString()} estimated tokens. See the chat Inspector for omissions.</p>}
-      <label className="mind-slider">
-        <span>Share of context <b>{(share * 100).toFixed(0)}%</b> <em>max {(maxShare * 100).toFixed(0)}%</em></span>
-        <input
-          type="range"
-          min={0}
-          max={Math.round(maxShare * 100)}
-          value={Math.round(share * 100)}
-          onChange={(e) => onChange({ shareOfContext: Number(e.target.value) / 100 })}
-        />
-      </label>
+      <ShareControl value={share} max={maxShare} onChange={(n) => onChange({ shareOfContext: n })} />
       <p className="t-caption">
         Memory can never take more than a third of the window — the rest is always the conversation.
         Change model and this refits automatically.
@@ -976,18 +982,7 @@ function CadencePanel({
   return (
     <section className="mind-block">
       <p className="field-label"><Activity size={13} /> How often memory forms</p>
-      <div className="mind-chips">
-        {[1, 2, 4, 6, 10, 20].map((n) => (
-          <button
-            key={n}
-            className={`chip${every === n ? ' active' : ''}`}
-            title={n === 1 ? 'One model call per message — most responsive, most expensive' : `A pass every ${n} messages`}
-            onClick={() => onChange({ updateEveryMessages: n })}
-          >
-            {n === 1 ? 'Every msg' : `Every ${n}`}
-          </button>
-        ))}
-      </div>
+      <PaceControl value={every} onChange={(n) => onChange({ updateEveryMessages: n })} />
       <p className="t-caption">
         {graph.config.autoUpdate
           ? `A pass runs in the background every ${every} new ${every === 1 ? 'message' : 'messages'}.`
@@ -1171,10 +1166,11 @@ export function PsycheView({
           </div>
         </section>
 
+        <div className="dash-row">
         {p && <ConditionPanel graph={graph} />}
 
         {hasWant && (
-          <section className="panel mind-panel dash-half" tabIndex={0} aria-label="What they want in this scene">
+          <section className="panel mind-panel" tabIndex={0} aria-label="What they want in this scene">
             <h2 className="t-label">What they want in this scene</h2>
             {graph.intention ? (
               <div className="mind-intention">
@@ -1235,7 +1231,7 @@ export function PsycheView({
           </section>
         )}
 
-        <section className={`panel mind-panel ${hasWant ? 'dash-half' : 'dash-wide'}`} tabIndex={0} aria-label="Working self">
+        <section className="panel mind-panel" tabIndex={0} aria-label="Working self">
           <h2 className="t-label">Working self</h2>
           <p className="t-caption">Active goals gate what they notice and what comes back to them.</p>
           {graph.workingSelf.goals.filter((g) => g.status === 'active').length === 0 && (
@@ -1257,6 +1253,7 @@ export function PsycheView({
             </>
           )}
         </section>
+        </div>
 
         <section className="panel mind-panel dash-wide" tabIndex={0} aria-label="People">
           <h2 className="t-label"><Users size={14} /> People <span className="t-caption">· {graph.people.length} known</span></h2>
@@ -1271,73 +1268,61 @@ export function PsycheView({
           )}
         </section>
 
-        <section className="panel mind-panel dash-wide dash-settings" aria-label="How memory behaves">
-          <h2 className="t-label">How memory behaves</h2>
-          <p className="t-caption">These settings apply to this character in this conversation only.</p>
-          <div className="dash-settings-grid">
-            <BudgetPanel graph={graph} limits={limits} onChange={onChange} />
-
-            <div className="dash-settings-col">
-              <label className="mind-slider">
-                <span>Consolidate every <b>{graph.config.updateEveryMessages}</b> messages</span>
-                <input
-                  type="range" min={1} max={40}
-                  value={graph.config.updateEveryMessages}
-                  onChange={(e) => onChange({ updateEveryMessages: Number(e.target.value) })}
-                />
-              </label>
-              <p className="t-caption">
-                Memory forms offline, in batches — like sleep. Lower is more responsive and costs more model calls.
-              </p>
-              <p className="field-label" style={{ marginTop: 8 }}>Run a pass now</p>
-              <div className="mind-run">
-                <button className="btn btn-secondary btn-sm" disabled={!!busy} onClick={() => onUpdate(false)}>
-                  {busy ? <><GlobeLoader size={13} /> {busy}</> : 'Consolidate new messages'}
-                </button>
-                <button className="btn btn-ghost btn-sm" disabled={!!busy} onClick={() => onUpdate(true)} title="Re-read this conversation from the very start">
-                  Re-read all
-                </button>
-              </div>
-              <dl className="dash-run-stats">
-                <div><dt>Last pass</dt><dd>{graph.stats.lastUpdateAt ? new Date(graph.stats.lastUpdateAt).toLocaleString() : 'never'}</dd></div>
-                <div><dt>Passes</dt><dd>{graph.stats.updates}</dd></div>
-                <div><dt>Formed</dt><dd>{graph.stats.totalEncoded}</dd></div>
-                <div><dt>Lost</dt><dd>{graph.stats.totalPruned}</dd></div>
-                <div><dt>Recalls</dt><dd>{graph.stats.totalRecalls}</dd></div>
-              </dl>
+        <section className="set-card" aria-label="How memory behaves">
+          <header className="set-card-head">
+            <h2>How memory behaves</h2>
+            <p>These settings apply to this character in this conversation only.</p>
+          </header>
+          <SettingRow
+            label="How often memory forms"
+            hint="Memory forms offline, in batches, like sleep. Lower is more responsive and costs more model calls."
+          >
+            <PaceControl value={graph.config.updateEveryMessages} onChange={(n) => onChange({ updateEveryMessages: n })} />
+          </SettingRow>
+          <SettingRow label="Share of the model’s context" hint={<BudgetNote limits={limits} />}>
+            <ShareControl value={graph.config.shareOfContext} max={limits?.maxShare ?? 1 / 3} onChange={(n) => onChange({ shareOfContext: n })} />
+          </SettingRow>
+          {([
+            ['enabled', 'Memory active', 'Off: this character behaves in this chat as they did before they had a mind.'],
+            ['autoUpdate', 'Consolidate automatically', 'Run a pass in the background as this conversation grows.'],
+            ['traumaEnabled', 'Allow trauma encoding', 'Extreme, uncontrollable events form a separate sensory trace that resists forgetting.'],
+            ['intrusionsEnabled', 'Allow intrusions', 'Traumatic traces can surface unbidden when something in the scene matches them.'],
+          ] as [keyof BrainGraph['config'], string, string][]).map(([key, label, hint]) => (
+            <ToggleRow key={String(key)} label={label} hint={hint} checked={Boolean(graph.config[key])} onChange={(on) => onChange({ [key]: on })} />
+          ))}
+          <SettingRow
+            label="Run a pass now"
+            hint={`Last pass: ${graph.stats.lastUpdateAt ? logTime(graph.stats.lastUpdateAt) : 'never'}. ${graph.stats.updates} passes so far, ${graph.stats.totalEncoded} memories formed, ${graph.stats.totalPruned} lost, ${graph.stats.totalRecalls} recalls.`}
+          >
+            <div className="set-actions">
+              <button className="btn btn-ghost btn-sm" disabled={!!busy} onClick={() => onUpdate(true)} title="Re-read this conversation from the very start">
+                Re-read all
+              </button>
+              <button className="btn btn-secondary btn-sm" disabled={!!busy} onClick={() => onUpdate(false)}>
+                {busy ? <><GlobeLoader size={13} /> {busy}</> : 'Consolidate new messages'}
+              </button>
             </div>
-
-            <div className="dash-settings-col">
-              <div className="mind-switches">
-                {([
-                  ['enabled', 'Memory active', 'Turn off and this character behaves in this chat as they did before they had a brain.'],
-                  ['autoUpdate', 'Consolidate automatically', 'Run a pass in the background as this conversation grows.'],
-                  ['traumaEnabled', 'Allow trauma encoding', 'Extreme, uncontrollable events form a separate sensory trace that resists forgetting.'],
-                  ['intrusionsEnabled', 'Allow intrusions', 'Traumatic traces can surface unbidden when something in the scene matches them.'],
-                ] as [keyof BrainGraph['config'], string, string][]).map(([key, label, hint]) => (
-                  <label key={String(key)} className="mind-switch" title={hint}>
-                    <input
-                      type="checkbox"
-                      checked={Boolean(graph.config[key])}
-                      onChange={(e) => onChange({ [key]: e.target.checked })}
-                    />
-                    <span>
-                      <b>{label}</b>
-                      <em>{hint}</em>
-                    </span>
-                  </label>
-                ))}
-              </div>
-              <div className="btn-row" style={{ marginTop: 10 }}>
-                <button className="btn btn-ghost btn-sm mind-danger" onClick={onWipe}>
-                  <Trash2 size={13} /> Erase this mind
-                </button>
-              </div>
+          </SettingRow>
+          <SettingRow label="Erase this mind" hint="Forgets everything they learned in this conversation. Other conversations are not touched.">
+            <div className="set-actions">
+              <button className="btn btn-ghost btn-sm mind-danger" onClick={onWipe}><Trash2 size={13} /> Erase memories</button>
             </div>
-          </div>
+          </SettingRow>
         </section>
       </div>
     </div>
+  );
+}
+
+/** What the share works out to on the current model. */
+function BudgetNote({ limits }: { limits: ModelLimits | null }) {
+  if (!limits) return <>Model window unknown, so a conservative default is used.</>;
+  return (
+    <>
+      {limits.model} reads {limits.contextTokens.toLocaleString()} tokens.
+      {limits.plan && ` This mind needs about ${limits.plan.brainBudget.toLocaleString()} of the ${limits.plan.brainCap.toLocaleString()} it may use.`}
+      {' '}The rest is always the conversation.
+    </>
   );
 }
 
@@ -1395,6 +1380,8 @@ export function StoryView({
     return rows.sort((a, b) => b.startedAt - a.startedAt);
   }, [graph]);
 
+  const runs = useMemo(() => foldRuns(idle), [idle]);
+
   return (
     <div className="mind-story">
       <div className="mind-story-overview">
@@ -1412,16 +1399,16 @@ export function StoryView({
         </section>
       </div>
       {idle.length > 0 && (
-        <section className="mind-idle-strip">
+        <section className="panel mind-panel" aria-label="Idle mind">
           <h2 className="t-label">Idle mind</h2>
           <p className="t-caption">
             What happened in their head between turns. Most ticks do nothing; the ones below did not.
           </p>
           <ol className="mind-idle-list">
-            {idle.slice(0, 8).map((e) => (
-              <li key={e.id}>
-                <span className="mind-log-time">{new Date(e.at).toLocaleString()}</span>
-                <span>{e.summary}</span>
+            {runs.slice(0, 8).map(({ entry, times }) => (
+              <li key={entry.id}>
+                <span className="mind-log-time">{logTime(entry.at)}</span>
+                <span>{entry.summary}{times > 1 && <em> ×{times}</em>}</span>
               </li>
             ))}
           </ol>
@@ -1472,20 +1459,39 @@ export function StoryView({
   );
 }
 
+/** "24 Dec, 03:04": the seconds and the year only make every row longer. */
+const logTime = (at: number) => new Date(at).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+
+/** The same event many ticks in a row is one line with a count, not a wall of copies. */
+function foldRuns(entries: BrainAuditEntry[]) {
+  const out: { entry: BrainAuditEntry; oldest: number; times: number }[] = [];
+  for (const entry of entries) {
+    const last = out[out.length - 1];
+    if (last && last.entry.kind === entry.kind && last.entry.summary === entry.summary) {
+      last.times++;
+      last.oldest = entry.at;
+    } else out.push({ entry, oldest: entry.at, times: 1 });
+  }
+  return out;
+}
+
 function LogView({ entries }: { entries: BrainAuditEntry[] }) {
   return (
     <div className="mind-log">
-      <p className="t-caption" style={{ padding: '0 4px 10px' }}>
-        Every change the memory engine made, and why. Nothing happens to a character's mind that you cannot audit.
-      </p>
-      {!entries.length && <p className="t-caption">No passes recorded yet.</p>}
-      {entries.map((e) => (
-        <div key={e.id} className={`mind-log-row mind-log-${e.kind}`}>
-          <span className="mind-log-time">{new Date(e.at).toLocaleString()}</span>
-          <span className={`mind-tag mind-tag-${e.kind}`}>{e.kind}</span>
-          <span className="mind-log-summary">{e.summary}</span>
-        </div>
-      ))}
+      <section className="set-card" aria-label="Log">
+        <header className="set-card-head">
+          <h2>Log</h2>
+          <p>Every change the memory engine made, and why. Nothing happens to a character’s mind that you cannot audit.</p>
+        </header>
+        {!entries.length && <p className="t-caption mind-log-none">No passes recorded yet.</p>}
+        {foldRuns(entries).map(({ entry: e, oldest, times }) => (
+          <div key={e.id} className={`mind-log-row mind-log-${e.kind}`}>
+            <span className="mind-log-time" title={new Date(e.at).toLocaleString()}>{logTime(e.at)}</span>
+            <span className={`mind-tag mind-tag-${e.kind}`}>{e.kind}</span>
+            <span className="mind-log-summary">{e.summary}{times > 1 && <em> ×{times}, since {logTime(oldest)}</em>}</span>
+          </div>
+        ))}
+      </section>
     </div>
   );
 }

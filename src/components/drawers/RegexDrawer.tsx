@@ -7,6 +7,7 @@ import { useState } from 'react';
 import type { MessageStyleRule, MessageStyleRole, RegexPlacement, RegexScript } from '@shared/types';
 import { emptyRegexScript } from '@shared/engine/regex';
 import {
+  DEFAULT_MESSAGE_STYLE_RULES,
   defaultMessageStyle,
   ensureForcedMessageStyle,
   patternFromWrappers,
@@ -25,6 +26,7 @@ const PLACEMENTS: { id: RegexPlacement; label: string }[] = [
 ];
 
 const ROLES: MessageStyleRole[] = ['dialogue', 'action', 'thought', 'plain'];
+const [DIALOGUE, ACTION] = DEFAULT_MESSAGE_STYLE_RULES;
 const CORE_IDS = new Set(['style-dialogue', 'style-action', 'style-thought']);
 
 export function RegexDrawer({ onClose }: { onClose: () => void }) {
@@ -105,8 +107,8 @@ export function RegexDrawer({ onClose }: { onClose: () => void }) {
         {tab === 'style' && (
           <>
             <p className="t-caption" style={{ marginBottom: 12 }}>
-              Defaults: <strong style={{ color: '#fff', fontWeight: 500 }}>&quot;dialogue&quot;</strong> white,
-              {' '}<em style={{ color: '#a3a3a3' }}>*action / narration / thoughts*</em> grey italic.
+              Defaults: <strong style={{ color: DIALOGUE.color, fontWeight: 500 }}>&quot;dialogue&quot;</strong> soft white,
+              {' '}<span style={{ color: ACTION.color }}>*action / narration / thoughts*</span> soft green.
               Change open/close wrappers anytime — that exact format becomes a short FORMAT rule
               sent to the model <strong>every turn</strong> (plus a closing reminder), so it must
               follow your wrappers from this point on. Markers stay in stored text for the model

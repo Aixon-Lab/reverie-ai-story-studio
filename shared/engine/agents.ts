@@ -212,6 +212,16 @@ export function narratorCard(): CharacterCard {
   };
 }
 
+/** The voice behind a world beat. Shares the narrator's seat, not its ban on dialogue. */
+export function worldCard(): CharacterCard {
+  return {
+    ...narratorCard(),
+    description: '',
+    personality: '',
+    system_prompt: 'You write one short passage of an ongoing story in which something enters the scene. Match the story\'s established tone, language and vocabulary. You never write for the player or the main cast.',
+  };
+}
+
 /**
  * Build the final narrator instruction block.
  * Priority: composer seed → director → author's note (vibe) → free advance from recent theme.

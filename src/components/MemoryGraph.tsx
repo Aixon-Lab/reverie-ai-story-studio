@@ -225,7 +225,7 @@ export function MemoryGraph({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const simRef = useRef<Sim | null>(null);
   const rafRef = useRef<number>(0);
-  const viewRef = useRef({ zoom: 1, panX: 0, panY: 0, yaw: 0.4, pitch: -0.2, spin: true });
+  const viewRef = useRef({ zoom: 1, panX: 0, panY: 0, yaw: 0.4, pitch: -0.2, spin: true, fit: 0 });
   const dragRef = useRef<{ x: number; y: number; button: number } | null>(null);
   const [hover, setHover] = useState<{ node: BrainGraphNode; x: number; y: number } | null>(null);
   const projectedRef = useRef<{ id: string; sx: number; sy: number; sr: number; depth: number }[]>([]);
@@ -292,6 +292,12 @@ export function MemoryGraph({
     const cosY = Math.cos(view.yaw), sinY = Math.sin(view.yaw);
     const cosP = Math.cos(view.pitch), sinP = Math.sin(view.pitch);
     const focal = 900;
+    // Spread the cloud to fill the canvas, whatever its size; the wheel zooms from there.
+    let reach = 1;
+    for (let i = 0; i < sim.ids.length; i++) reach = Math.max(reach, Math.hypot(sim.x[i], sim.y[i], mode === '3d' ? sim.z[i] : 0));
+    const room = Math.max(60, Math.min(w, h) / 2 - 36);
+    const wanted = Math.max(0.3, Math.min(3.2, room / (reach * (mode === '3d' ? focal / (focal + 400) : 1))));
+    view.fit = view.fit ? view.fit + (wanted - view.fit) * 0.06 : wanted;
 
     const project = (i: number) => {
       let x = sim.x[i], y = sim.y[i], z = sim.z[i];
@@ -305,11 +311,12 @@ export function MemoryGraph({
         z = 0;
       }
       const scale = mode === '3d' ? (focal / (focal + z + 400)) * view.zoom : view.zoom;
-      return { sx: cx + x * scale, sy: cy + y * scale, scale, depth: z };
+      return { sx: cx + x * scale * view.fit, sy: cy + y * scale * view.fit, scale, depth: z };
     };
 
     // --- edges, painted behind and back-to-front ---
     const drawn: { id: string; sx: number; sy: number; sr: number; depth: number }[] = [];
+    const labels: { text: string; x: number; y: number; size: number; alpha: number; first: boolean }[] = [];
     ctx.lineCap = 'round';
     for (const l of sim.links) {
       const a = project(l.a), b = project(l.b);
@@ -411,11 +418,24 @@ export function MemoryGraph({
       // Label the ones worth reading at a glance.
       const labelWorthy = r > 11 || isSelected || isNeighbor || node.kind === 'identity' || node.kind === 'schema';
       if (labelWorthy && !dimmed && p.scale > 0.45) {
-        ctx.font = `${Math.max(10, Math.min(13, 9 + r * 0.25))}px ui-sans-serif, system-ui, sans-serif`;
-        ctx.fillStyle = hexWithAlpha('#e8ecf2', Math.min(0.92, alpha + 0.15));
-        ctx.textAlign = 'center';
-        ctx.fillText(clip(node.gist, 34), p.sx, p.sy + r + 13);
+        labels.push({
+          text: clip(node.gist, 34), x: p.sx, y: p.sy + r + 13,
+          size: Math.max(10, Math.min(13, 9 + r * 0.25)), alpha: Math.min(0.92, alpha + 0.15), first: isSelected,
+        });
       }
+    }
+
+    // Nearest first, the opened memory before all: a label with no room is left out, never stacked.
+    const placed: { l: number; r: number; t: number; b: number }[] = [];
+    ctx.textAlign = 'center';
+    for (const l of labels.reverse().sort((a, b) => Number(b.first) - Number(a.first))) {
+      ctx.font = `${l.size}px ui-sans-serif, system-ui, sans-serif`;
+      const half = ctx.measureText(l.text).width / 2 + 5;
+      const box = { l: l.x - half, r: l.x + half, t: l.y - l.size - 2, b: l.y + 5 };
+      if (placed.some((q) => box.l < q.r && box.r > q.l && box.t < q.b && box.b > q.t)) continue;
+      placed.push(box);
+      ctx.fillStyle = hexWithAlpha('#e8ecf2', l.alpha);
+      ctx.fillText(l.text, l.x, l.y);
     }
 
     projectedRef.current = drawn;

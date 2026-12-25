@@ -1,9 +1,10 @@
 /** Chat — solo & group. Streaming, AI Turn Director, play-as, in-place swipes,
  *  animated right rail (Members / Samplers / Inspector / Director / Author). */
-import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent as ReactDragEvent } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent as ReactDragEvent } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { useNavigate, useParams } from 'react-router-dom';
 import type { CharacterCard, ChatMessage, ChatMeta, DirectorState, Group, Persona, TimelineGraphNode, TimelineState } from '@shared/types';
+import { Range } from '../components/Range';
 import { api, streamGenerate, ApiError, type BrainActivity } from '../api';
 import { TimelinePanel } from '../components/TimelinePanel';
 import { useApp } from '../store';
@@ -31,7 +32,7 @@ import type { QuickReply } from '@shared/types';
 import {
   BookOpen, Brain, CaseSensitive, Check, ChevronDown, ChevronUp, Download, EyeOff, GitBranch, GitFork,
   MessageSquareQuote, MoreHorizontal, PanelRight, PenLine, Save, SkipForward, SpellCheck,
-  Trash2, Undo2, UserRound, Asterisk, X,
+  Trash2, Undo2, UserRound, Asterisk, X, Smartphone, Earth, Tag as TagIcon,
 } from 'lucide-react';
 import { useIsMobile } from '../lib/useMediaQuery';
 import { FormattedMessage } from '../components/FormattedMessage';
@@ -39,6 +40,13 @@ import { GroupMemberStrip } from '../components/GroupMemberStrip';
 import { SoftReveal } from '../components/SoftReveal';
 import { MicDictateButton } from '../components/MicDictateButton';
 import { PinnedModelSwitch } from '../components/PinnedModelSwitch';
+import { PhoneOverlay, usePhoneAvatars } from '../components/phone/PhoneOverlay';
+import { MessageEditor } from '../components/MessageEditor';
+import { closeEditor, useTags, type ApplyResult } from '../lib/tags';
+import { WorldPanel } from '../components/world/WorldPanel';
+import { PassTime } from '../components/world/PassTime';
+import type { WorldMark, WorldView } from '@shared/world/types';
+import type { SkipSpan } from '@shared/world/clock';
 import { ensureForcedMessageStyle, wrapWithRule } from '@shared/engine/messageStyle';
 import {
   AUTHORS_NOTE_RICHNESS,
@@ -120,10 +128,11 @@ interface StreamingMsg {
   mode?: 'swipe' | 'continue' | 'new';
 }
 
-type RailTab = 'cast' | 'tune' | 'inspector' | 'director' | 'note' | 'timeline';
+type RailTab = 'world' | 'cast' | 'tune' | 'inspector' | 'director' | 'note' | 'timeline';
 
 /** Chat-only side panel — names distinct from left-rail drawers (Library, Presets, Lore…). */
 const RAIL_LABEL: Record<RailTab, string> = {
+  world: 'World',
   cast: 'Members',
   tune: 'Samplers',
   inspector: 'Inspector',
@@ -132,8 +141,8 @@ const RAIL_LABEL: Record<RailTab, string> = {
   timeline: 'Timeline',
 };
 
-/** Wider than 320 so six rail tabs (Members…Timeline) fit without crowding. */
-const RAIL_WIDTH = 400;
+/** Wide enough for seven rail tabs (World…Timeline) without cutting their labels. */
+const RAIL_WIDTH = 448;
 const RAIL_EASE = [0.22, 1, 0.36, 1] as const;
 /** Composer grows from one line up to this, then scrolls. */
 const COMPOSER_MAX_H = 160;
@@ -166,6 +175,10 @@ export function ChatPage() {
   /** Skills the last generated turn was actually given, from the SSE stream. */
   const [turnSkills, setTurnSkills] = useState<{ id: string; name: string; level: string }[]>([]);
   const [rail, setRail] = useState<RailTab | null>(null);
+  /** The in-story phone overlay (src/components/phone). */
+  const [phoneOpen, setPhoneOpen] = useState(false);
+  /** Story time and place for the header. Never fetched with the curtain up. */
+  const [worldView, setWorldView] = useState<WorldView | null>(null);
 
   const [genesis, setGenesis] = useState<{ card: CharacterCard; promptCard: string | null } | null>(null);
   const [editing, setEditing] = useState<string | null>(null);
@@ -465,7 +478,10 @@ export function ChatPage() {
     const el = composerRef.current;
     if (!el) return;
     el.style.height = '0px';
-    el.style.height = `${Math.min(Math.max(el.scrollHeight, 0), COMPOSER_MAX_H)}px`;
+    const full = el.scrollHeight;
+    el.style.height = `${Math.min(full, COMPOSER_MAX_H)}px`;
+    // Only a box that has stopped growing needs a bar.
+    el.style.overflowY = full > COMPOSER_MAX_H ? 'auto' : 'hidden';
   }
 
   /** Insert local Whisper dictation at the caret (on-device STT, not LLM). */
@@ -1076,21 +1092,35 @@ export function ChatPage() {
     return () => document.removeEventListener('mousedown', onDoc);
   }, [turnModeOpen]);
 
-  // Collapse composer tools when the row is tight (group avatars crowd the right side)
+  // Collapse composer tools when they would touch the "As" faces. Measured, not guessed:
+  // labels, quick replies and cast size all change the width.
+  const fullToolsWidth = useRef(0);
+  const compactNow = useRef(false);
+  compactNow.current = compactTools;
+  const fitTools = useCallback(() => {
+    const row = composerActionsRef.current;
+    if (!row || !row.clientWidth) return;
+    if (!compactNow.current) {
+      const tools = row.querySelector<HTMLElement>('.composer-tools-primary');
+      const faces = row.querySelector<HTMLElement>('.play-as-row');
+      fullToolsWidth.current = (tools?.offsetWidth ?? 0) + (faces ? faces.offsetWidth + 24 : 0);
+    }
+    setCompactTools(fullToolsWidth.current > row.clientWidth);
+  }, []);
+  // New contents: lay the full row out again, then measure it before anything is painted.
+  useLayoutEffect(() => {
+    fullToolsWidth.current = 0;
+    setCompactTools(false);
+  }, [group, members.length, turnMode, quickReplies, worldView?.enabled]);
+  useLayoutEffect(() => { if (!compactTools) fitTools(); });
   useEffect(() => {
     const el = composerActionsRef.current;
     if (!el || typeof ResizeObserver === 'undefined') return;
-    const measure = () => {
-      const w = el.clientWidth;
-      const playAsW = group ? 72 + Math.min(members.length, 8) * 34 : 0;
-      // Full labels need ~420px tools + play-as; below that → icon-only + overflow
-      setCompactTools(w < 520 + playAsW || w < 680);
-    };
-    measure();
-    const ro = new ResizeObserver(() => measure());
+    const ro = new ResizeObserver(() => fitTools());
     ro.observe(el);
+    for (const child of el.children) ro.observe(child);
     return () => ro.disconnect();
-  }, [group, members.length, rail]);
+  }, [group, fitTools]);
 
   useEffect(() => {
     if (!toolsMoreOpen) return;
@@ -1192,6 +1222,8 @@ export function ChatPage() {
       draftLength?: DraftLength;
       /** Set by the turn loop, which already holds the turn for the whole chain. */
       owned?: boolean;
+      /** Narrator seat: the world writes this one (an event, or a walk-on's answer). */
+      world?: WorldMark;
     },
   ): Promise<ChatMessage | null> {
     // Exclusive control: never let AI write the character the human is playing as
@@ -1258,7 +1290,7 @@ export function ChatPage() {
        * AI beat from chat history, story, and context.
        */
       const hintToSend =
-        (opts?.hint ?? '').trim() || (isNarrator ? input.trim() : '');
+        (opts?.hint ?? '').trim() || (isNarrator && !opts?.world ? input.trim() : '');
       /**
        * Drop last turn's skill strip before this one starts.
        *
@@ -1292,6 +1324,7 @@ export function ChatPage() {
             }
             : {}),
           ...(intoDraft ? { draft: true } : {}),
+          ...(opts?.world ? { world: opts.world } : {}),
         },
         {
           onItemization: (items, totalTokens, context) => setInspector(chatId!, items, totalTokens, context),
@@ -1577,18 +1610,98 @@ export function ChatPage() {
   async function runTurnLoop(fresh = true) {
     const token = claimTurn();
     if (!token) return;
+    const run = turnRunRef.current;
+    setBusy(true);
     try {
-      await runTurnLoopInner(fresh);
+      // Stopping, or leaving for another chat, while the world is asked must not start a reply afterwards.
+      if (!(await walkOnAnswers(run)) && turnRunRef.current === run) {
+        await runTurnLoopInner(fresh);
+        await worldBeat(run);
+      }
     } catch (err: any) {
       console.error('[chat] turn loop failed', err);
       setError(err?.message ?? 'The scene could not continue. Try again.');
     } finally {
       releaseTurn(token);
-      setBusy(false);
-      setDirectorDeciding(false);
-      // Whatever happened, the turn is yours again.
-      setAwaitingUser(true);
+      if (turnRunRef.current === run) {
+        setBusy(false);
+        setDirectorDeciding(false);
+        // Whatever happened, the turn is yours again.
+        setAwaitingUser(true);
+      }
     }
+  }
+
+  /**
+   * If the player was talking to somebody who is not in the cast, that person
+   * answers. True when that was the whole turn. Without this the lead would reply for every stranger in the room.
+   * Both world steps run inside a turn the caller already owns, and neither may
+   * break it: a world that cannot be reached is a world where nothing happened.
+   */
+  async function walkOnAnswers(run: number): Promise<boolean> {
+    if (!chatId || turnRunRef.current !== run) return false;
+    const next = await api.world.next(chatId).catch(() => null);
+    if (!next?.personId || turnRunRef.current !== run) return false;
+    const said = await generateAs('__narrator__', next.name ?? 'Narrator', undefined, true, { owned: true, world: { personId: next.personId } });
+    // Stopped while they spoke: the turn is over. Otherwise the cast answers too if they were passed over last time.
+    return turnRunRef.current !== run || (!!said && !next.leadToo);
+  }
+
+  /** After a reply: let whatever the world has ready walk in, then hand the turn back. */
+  async function worldBeat(run: number): Promise<void> {
+    if (!chatId || turnRunRef.current !== run) return;
+    const next = await api.world.next(chatId).catch(() => null);
+    if (!next?.cueId || turnRunRef.current !== run) return;
+    await generateAs('__narrator__', 'Narrator', undefined, true, { owned: true, world: { cueId: next.cueId } });
+  }
+
+  /** One exchange in a solo chat, holding the turn from the reply through anything the world adds. */
+  async function runSoloTurn(card: CharacterCard) {
+    const token = claimTurn();
+    if (!token) return;
+    const run = turnRunRef.current;
+    setBusy(true);
+    try {
+      if (!(await walkOnAnswers(run)) && turnRunRef.current === run) {
+        const reply = await generateAs(card.id, card.name, card.avatar, false, { owned: true });
+        if (reply) await worldBeat(run);
+      }
+    } finally {
+      releaseTurn(token);
+      if (turnRunRef.current === run) { setBusy(false); setAwaitingUser(true); }
+    }
+  }
+
+  /** Everyone lives through a stretch of time offstage, then the next scene opens. */
+  async function passTime(span: SkipSpan) {
+    if (!chatId) return;
+    const token = claimTurn();
+    if (!token) return;
+    const run = turnRunRef.current;
+    setBusy(true);
+    setError('');
+    setSlashNote('Time is passing…');
+    try {
+      const { cueId, view } = await api.world.skip(chatId, span);
+      if (turnRunRef.current !== run) return;
+      setWorldView(view);
+      await generateAs('__narrator__', 'Narrator', undefined, true, cueId
+        ? { owned: true, world: { cueId } }
+        : { owned: true, hint: `Time has passed. It is now ${view.when}. Open the next scene there.` });
+    } catch (err: any) {
+      if (turnRunRef.current === run) setError(err?.message ?? 'Time could not pass just now.');
+    } finally {
+      setSlashNote('');
+      releaseTurn(token);
+      if (turnRunRef.current === run) { setBusy(false); setAwaitingUser(true); }
+    }
+  }
+
+  async function promoteWalkOn(personId: string) {
+    if (!chatId) return;
+    const { card } = await api.world.promote(chatId, personId);
+    await refreshCharacters();
+    await addGroupMember(card);
   }
 
   async function runTurnLoopInner(fresh: boolean) {
@@ -1931,13 +2044,22 @@ export function ChatPage() {
         }
       }
       if (group.turnMode === 'manual') {
+        // Nobody in the cast answers by themselves here, but a stranger who was spoken to does.
+        const token = claimTurn();
+        if (token) {
+          const run = turnRunRef.current;
+          setBusy(true);
+          try { await walkOnAnswers(run); } finally {
+            releaseTurn(token);
+            if (turnRunRef.current === run) setBusy(false);
+          }
+        }
         setAwaitingUser(true);
         return;
       }
       await runTurnLoop();
     } else if (soloChar) {
-      await generateAs(soloChar.id, soloChar.name, soloChar.avatar);
-      setAwaitingUser(true);
+      await runSoloTurn(soloChar);
     } else {
       setAwaitingUser(true);
     }
@@ -2548,17 +2670,77 @@ export function ChatPage() {
     return true;
   }
 
-  async function saveEdit(id: string) {
-    if (transcriptEditBlocked()) return;
+  async function rewriteMessage(id: string, text: string) {
     const next = messages.map((m) => {
       if (m.id !== id) return m;
-      const swipes = m.swipes?.length ? m.swipes.map((s, i) => (i === (m.swipeIndex ?? 0) ? editText : s)) : m.swipes;
-      return { ...m, text: editText, swipes };
+      const swipes = m.swipes?.length ? m.swipes.map((s, i) => (i === (m.swipeIndex ?? 0) ? text : s)) : m.swipes;
+      return { ...m, text, swipes };
     });
     setMessages(next);
-    setEditing(null);
     await api.saveMessages(chatId!, next);
   }
+
+  /** However the editor closes (Cancel, another message, another chat), unsaved changes in it are gone. */
+  const savingId = useRef<string | null>(null);
+  useEffect(() => {
+    if (!editing) return;
+    return () => { if (savingId.current !== editing) closeEditor(editing, false); };
+  }, [editing]);
+
+  async function saveEdit(id: string) {
+    if (transcriptEditBlocked()) return;
+    savingId.current = id;
+    setEditing(null);
+    let saved = false;
+    try { await rewriteMessage(id, editText); saved = true; } finally { savingId.current = null; closeEditor(id, saved); }
+  }
+
+  /**
+   * The assistant's way into the transcript, for tagged messages. While a
+   * message is open in the editor the change goes into the editor, where Save
+   * and Cancel still decide. Otherwise it is saved, after any reply that is
+   * still being written, for the reason given on `transcriptEditBlocked`.
+   */
+  const tagged = useTags((t) => t.tags);
+  const [changedId, setChangedId] = useState<string | null>(null);
+  const bridgeRef = useRef<{ read: (id: string) => string | null; apply: (id: string, from: string, to: string) => Promise<ApplyResult> | 'wait' }>(null!);
+  bridgeRef.current = {
+    read: (id) => (editing === id ? editText : messages.find((m) => m.id === id)?.text ?? null),
+    apply: (id, from, to) => {
+      const now = editing === id ? editText : messages.find((m) => m.id === id)?.text;
+      if (now === undefined) return Promise.resolve('gone');
+      if (now !== from && now !== to) return Promise.resolve('changed');
+      if (editing === id) { setEditText(to); return Promise.resolve('draft'); }
+      // Already as wanted, for example changed back by hand.
+      if (now === to) return Promise.resolve('applied');
+      if (activeRef.current || busy) return 'wait';
+      setChangedId(id);
+      return rewriteMessage(id, to).then(() => 'applied' as const);
+    },
+  };
+  useEffect(() => {
+    if (!chatId) return;
+    let here = true;
+    useTags.getState().setBridge({
+      chatId,
+      read: (id) => bridgeRef.current.read(id),
+      apply: async (id, from, to) => {
+        for (;;) {
+          if (!here) return 'gone';
+          const result = bridgeRef.current.apply(id, from, to);
+          if (result !== 'wait') return result;
+          await new Promise((r) => setTimeout(r, 250));
+        }
+      },
+    });
+    return () => { here = false; useTags.getState().setBridge(null); };
+  }, [chatId]);
+  useEffect(() => {
+    if (!changedId) return;
+    const t = setTimeout(() => setChangedId(null), 1900);
+    return () => clearTimeout(t);
+  }, [changedId]);
+  const tagMessage = (m: ChatMessage) => useTags.getState().tag({ messageId: m.id, name: m.speaker.displayName });
 
   async function deleteMessage(id: string) {
     if (transcriptEditBlocked()) return;
@@ -2723,7 +2905,23 @@ export function ChatPage() {
       return;
     }
     if (!claimSpeakSlot()) return;
-    void generateAs(card.id, card.name, card.avatar);
+    void replyThenWorld(card);
+  }
+
+  /** A reply asked for by hand, with whatever the world has ready after it. */
+  async function replyThenWorld(card: CharacterCard): Promise<unknown> {
+    const token = claimTurn();
+    if (!token) return null;
+    const run = turnRunRef.current;
+    setBusy(true);
+    try {
+      const reply = await generateAs(card.id, card.name, card.avatar, false, { owned: true });
+      if (reply) await worldBeat(run);
+      return reply;
+    } finally {
+      releaseTurn(token);
+      if (turnRunRef.current === run) { setBusy(false); setAwaitingUser(true); }
+    }
   }
 
   /**
@@ -2751,7 +2949,7 @@ export function ChatPage() {
         : `${card.name} speaks — forced out of turn`,
       2600,
     );
-    const ok = await generateAs(card.id, card.name, card.avatar);
+    const ok = await replyThenWorld(card);
     // Jumping the queue moves the queue: series resumes from the seat after the
     // face you pulled, rather than rewinding to whoever was nominally next.
     if (ok && turnMode === 'list') {
@@ -2809,6 +3007,38 @@ export function ChatPage() {
       }).catch(() => undefined);
     }
   }
+
+  const phoneAvatars = usePhoneAvatars(group ? members : soloChar ? [soloChar] : [], { id: '__persona__', avatar: persona?.avatar });
+  /**
+   * After each finished AI turn, give the cast a chance to text first.
+   * The server rate-limits this, does nothing without a set-up phone or the
+   * decision model, and never blocks the chat.
+   */
+  const lastAiId = [...messages].reverse().find((m) => m.controlledBy === 'ai' && m.speaker.type === 'character')?.id;
+  useEffect(() => {
+    if (!meta?.id || !lastAiId || busy) return;
+    const t = setTimeout(() => { void api.phone.pulse(meta.id).catch(() => undefined); }, 6000);
+    return () => clearTimeout(t);
+  }, [meta?.id, lastAiId, busy]);
+
+  /**
+   * Keep the header's story time honest. The pass that moves it finishes a while
+   * after the reply, so look once now and once more while it is still working.
+   */
+  useEffect(() => {
+    if (!chatId || busy) return;
+    let live = true;
+    let timer: number | undefined;
+    const look = async (tries: number) => {
+      const view = await api.world.get(chatId).catch(() => null);
+      if (!live || !view) return;
+      setWorldView(view);
+      if (view.working && tries > 0) timer = window.setTimeout(() => void look(tries - 1), 6000);
+    };
+    timer = window.setTimeout(() => void look(10), 1500);
+    return () => { live = false; window.clearTimeout(timer); };
+  }, [chatId, busy, messages.length]);
+  useEffect(() => { setWorldView(null); }, [chatId]);
 
   if (!meta) return <PageLoader label={error || 'Opening the conversation…'} />;
 
@@ -3194,6 +3424,28 @@ export function ChatPage() {
           )}
           <button
             type="button"
+            className={`btn btn-sm btn-secondary${rail === 'world' ? ' is-open' : ''}${worldView?.enabled && !isMobile && !rail ? '' : ' btn-icon-only'}`}
+            onClick={() => setRail((r) => (r === 'world' ? null : 'world'))}
+            title={worldView?.enabled ? `${worldView.when}${worldView.place ? `, ${worldView.place}` : ''}` : 'Living world'}
+            aria-label={worldView?.enabled ? `World: ${worldView.when}${worldView.place ? `, ${worldView.place}` : ''}` : 'Open the living world'}
+          >
+            <Earth size={16} />
+            {worldView?.enabled && !isMobile && !rail && <span>{worldView.when}</span>}
+          </button>
+          {/* Your character's phone: texts with the cast, and Gram. What happens
+              there happens in the story. */}
+          <button
+            type="button"
+            className={`btn btn-sm btn-secondary btn-icon-only${phoneOpen ? ' is-open' : ''}`}
+            onClick={() => setPhoneOpen((o) => !o)}
+            title="Phone — text the cast, post on Gram"
+            aria-label={phoneOpen ? 'Put the phone away' : 'Take out the phone'}
+            aria-pressed={phoneOpen}
+          >
+            <Smartphone size={16} />
+          </button>
+          <button
+            type="button"
             className={`btn btn-sm btn-secondary btn-icon-only timeline-header-btn${rail === 'timeline' ? ' is-open' : ''}`}
             onClick={() => {
               setTimelineForkFilterMsgId(null);
@@ -3305,6 +3557,10 @@ export function ChatPage() {
                   onDelete={() => deleteMessage(m.id)}
                   onHide={() => void toggleHide(m.id)}
                   onCancelEdit={() => setEditing(null)}
+                  onTag={() => tagMessage(m)}
+                  canTag={i >= messages.length - TAGGABLE}
+                  tagged={tagged.some((t) => t.messageId === m.id)}
+                  changed={changedId === m.id}
                   onBranch={() => void branchFromMessage(m.id)}
                   branchDisabled={busy}
                   isTip={isTip}
@@ -3341,8 +3597,7 @@ export function ChatPage() {
             {/* Only brand-new generations render below — never swipes/continues */}
             {streaming && !streaming.targetMessageId && (
               <div
-                className={streaming.isNarrator ? 'narrator-block msg-enter' : 'msg-row msg-enter'}
-                style={streaming.isNarrator ? undefined : { display: 'flex', gap: 12 }}
+                className={streaming.isNarrator ? 'narrator-block msg-enter' : 'msg-row msg-frame msg-enter'}
               >
                 {!streaming.isNarrator && (
                   <Avatar
@@ -3353,9 +3608,9 @@ export function ChatPage() {
                     shape="portrait"
                   />
                 )}
-                <div style={{ flex: 1 }}>
+                <div style={{ flex: 1, minWidth: 0 }}>
                   {!streaming.isNarrator && (
-                    <div className="t-label" style={{ marginBottom: 4 }}>{streaming.speakerName}</div>
+                    <div className="t-label msg-head" style={{ display: 'flex', alignItems: 'center', marginBottom: 4, minHeight: 28 }}>{streaming.speakerName}</div>
                   )}
                   {streaming.text ? (
                     <div className="caret">
@@ -3470,6 +3725,7 @@ export function ChatPage() {
                   </AnimatePresence>
                 </div>
 
+                {worldView?.enabled && <PassTime disabled={busy || directorDeciding} onPass={(span) => void passTime(span)} />}
                 {/* Wide: Narrator / Skip inline. Tight: chevron-up overflow */}
                 {!compactTools && (
                   <>
@@ -4082,7 +4338,7 @@ export function ChatPage() {
           >
             <div className="chat-right-rail-inner">
               <div className="rail-tabs">
-                {(['cast', 'tune', 'inspector', 'director', 'note', 'timeline'] as RailTab[]).map((t) => (
+                {(['world', 'cast', 'tune', 'inspector', 'director', 'note', 'timeline'] as RailTab[]).map((t) => (
                   <button
                     key={t}
                     type="button"
@@ -4104,6 +4360,17 @@ export function ChatPage() {
                 </button>
               </div>
               <div className="chat-right-body">
+                {rail === 'world' && chatId && (
+                  <WorldPanel
+                    chatId={chatId}
+                    // A pass starts moments after the reply lands, so its start counts as news too.
+                    version={messages.length * 2 + (worldView?.working ? 1 : 0)}
+                    busy={busy}
+                    avatars={phoneAvatars}
+                    onPromote={promoteWalkOn}
+                    onView={(v) => { if (!v.curtain) setWorldView(v); }}
+                  />
+                )}
                 {rail === 'cast' && (
                   <CastPanel
                     group={group}
@@ -4195,6 +4462,9 @@ export function ChatPage() {
       </AnimatePresence>
 
       {genesis && <GenesisReveal draft={genesis} onAccept={acceptGenesis} onDiscard={() => setGenesis(null)} />}
+      {phoneOpen && meta && (
+        <PhoneOverlay key={meta.id} chatId={meta.id} chatTitle={meta.title} avatars={phoneAvatars} onClose={() => setPhoneOpen(false)} />
+      )}
     </div>
   );
 }
@@ -4225,9 +4495,8 @@ function DraftLengthRail({ id, value, disabled, onChange }: {
           <em>~{DRAFT_LENGTH[value].targetWords} words</em>
         </span>
       </div>
-      <input
+      <Range
         id={id}
-        type="range"
         min={1}
         max={5}
         step={1}
@@ -4259,6 +4528,8 @@ function DraftLengthRail({ id, value, disabled, onChange }: {
   );
 }
 
+/** How many of the latest messages show Tag beside Edit. */
+const TAGGABLE = 6;
 const WRITE_ME_LENGTH_KEY = 'nw.writeMe.length';
 const IMP_LENGTH_KEY = 'nw.impersonate.length';
 const NAR_LENGTH_KEY = 'nw.narrate.length';
@@ -4391,9 +4662,8 @@ function AuthorsNotePanel({ meta, onChange, onCommit }: {
             <em>~{AUTHORS_NOTE_RICHNESS[richness].targetWords} words</em>
           </span>
         </div>
-        <input
+        <Range
           id="an-richness-slider"
-          type="range"
           min={1}
           max={5}
           step={1}
@@ -4873,6 +5143,7 @@ interface SwipeControls {
 
 function MessageRow({
   msg, avatar, characterId, editing, editText, setEditText, onEdit, onSaveEdit, onDelete, onHide, onCancelEdit,
+  onTag, canTag, tagged, changed,
   onBranch, branchDisabled, isTip, branchCount, onOpenBranches,
   displayText, streamingInPlace, generating, swipeControls, selected, onSelect,
 }: {
@@ -4887,6 +5158,11 @@ function MessageRow({
   onDelete: () => void;
   onHide: () => void;
   onCancelEdit: () => void;
+  onTag: () => void;
+  /** Recent enough to change without unpicking what came after. Older messages can still be tagged from Edit. */
+  canTag: boolean;
+  tagged: boolean;
+  changed: boolean;
   onBranch?: () => void;
   branchDisabled?: boolean;
   isTip?: boolean;
@@ -4946,6 +5222,17 @@ function MessageRow({
       >
         <IconEdit size={16} />
       </button>
+      {canTag && (
+        <button
+          type="button"
+          className="icon-btn msg-action-btn"
+          onClick={(e) => { e.stopPropagation(); onTag(); }}
+          title="Tag: tell the assistant what to change"
+          aria-label="Tag for the assistant"
+        >
+          <TagIcon size={16} />
+        </button>
+      )}
       <button
         type="button"
         className="icon-btn msg-action-btn"
@@ -5008,23 +5295,11 @@ function MessageRow({
     return (
       <div
         data-msg-id={msg.id}
-        className={`narrator-block msg-frame${generating ? ' is-generating' : ''}${selected ? ' is-timeline-selected' : ''}`}
+        className={`narrator-block msg-frame${generating ? ' is-generating' : ''}${selected ? ' is-timeline-selected' : ''}${tagged ? ' is-tagged' : ''}${changed ? ' is-changed' : ''}`}
         onClick={onSelect}
       >
         {editing ? (
-          <div onClick={(e) => e.stopPropagation()}>
-            <textarea
-              className="textarea"
-              value={editText}
-              onChange={(e) => setEditText(e.target.value)}
-              rows={5}
-              autoFocus
-            />
-            <div style={{ display: 'flex', gap: 8, marginTop: 6, justifyContent: 'center' }}>
-              <button type="button" className="btn btn-primary btn-sm" onClick={onSaveEdit}>Save</button>
-              <button type="button" className="btn btn-ghost btn-sm" onClick={onCancelEdit}>Cancel</button>
-            </div>
-          </div>
+          <MessageEditor value={editText} onChange={setEditText} onSave={onSaveEdit} onCancel={onCancelEdit} onTag={onTag} />
         ) : (
           <>
             {generating && !displayText ? (
@@ -5048,7 +5323,7 @@ function MessageRow({
   return (
     <div
       data-msg-id={msg.id}
-      className={`msg-row msg-frame${human ? ' human' : ''}${generating ? ' is-generating' : ''}${selected ? ' is-timeline-selected' : ''}`}
+      className={`msg-row msg-frame${human ? ' human' : ''}${generating ? ' is-generating' : ''}${selected ? ' is-timeline-selected' : ''}${tagged ? ' is-tagged' : ''}${changed ? ' is-changed' : ''}`}
       style={msg.hiddenFromPrompt ? { opacity: 0.55 } : undefined}
       onClick={onSelect}
     >
@@ -5060,7 +5335,7 @@ function MessageRow({
         shape="portrait"
       />
       <div style={{ flex: 1, minWidth: 0 }}>
-        <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 4, minHeight: 28 }}>
+        <div className="msg-head" style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 4, minHeight: 28 }}>
           <span className="t-label">{msg.speaker.displayName}</span>
           {human && msg.speaker.type === 'character' && (
             <span className="t-caption" style={{ color: 'var(--accent)' }}>You</span>
@@ -5080,13 +5355,7 @@ function MessageRow({
           {actions}
         </div>
         {editing ? (
-          <div>
-            <textarea className="textarea" value={editText} onChange={(e) => setEditText(e.target.value)} />
-            <div style={{ display: 'flex', gap: 8, marginTop: 6 }}>
-              <button type="button" className="btn btn-primary btn-sm" onClick={onSaveEdit}>Save</button>
-              <button type="button" className="btn btn-ghost btn-sm" onClick={onCancelEdit}>Cancel</button>
-            </div>
-          </div>
+          <MessageEditor value={editText} onChange={setEditText} onSave={onSaveEdit} onCancel={onCancelEdit} onTag={onTag} />
         ) : (
           <>
             {generating && !displayText ? (

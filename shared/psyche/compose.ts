@@ -64,6 +64,8 @@ export interface PsycheBlockInput {
    * (`brain/drift.ts`). Silent when it has not, which is the common case.
    */
   drift?: string;
+  /** What this very moment does to them is told elsewhere (shared/mind), so the last scene's feeling must not contradict it. */
+  omitMoment?: boolean;
   params: PsycheParams;
 }
 
@@ -76,7 +78,9 @@ export function composePsycheBlock(input: PsycheBlockInput): string {
 
   // --- what they feel, at the resolution they can perceive it -------------
   const felt = describeFeeling(affect.felt, g);
-  if (affect.opacity > 0.4) {
+  if (input.omitMoment) {
+    // Said once, by whoever knows it best.
+  } else if (affect.opacity > 0.4) {
     // The gap is the characterisation. Spell out both halves explicitly, because
     // a model given only "she feels shame" will write her showing it.
     lines.push(
@@ -89,7 +93,7 @@ export function composePsycheBlock(input: PsycheBlockInput): string {
     lines.push(`FEELING: ${felt}. It is visible.`);
   }
 
-  lines.push(`PULL: what they want to do this second is ${input.pull}.`);
+  if (!input.omitMoment) lines.push(`PULL: what they want to do this second is ${input.pull}.`);
 
   // --- the body, only when it matters -------------------------------------
   const body = describeBody(psyche.body);
@@ -175,11 +179,12 @@ export function composePsycheBlock(input: PsycheBlockInput): string {
   if (input.drift) lines.push(input.drift);
 
   // --- how they habitually cope ---------------------------------------------
-  if (psyche.copingHistory.length >= 6) {
+  if (psyche.copingHistory.length >= 6 && !input.omitMoment) {
     lines.push(`HABIT: under pressure they default to ${describeCopingStyle(psyche)}.`);
   }
 
-  return lines.join('\n');
+  // Only the heading left: nothing worth a reader's attention.
+  return lines.length > 1 ? lines.join('\n') : '';
 }
 
 /**

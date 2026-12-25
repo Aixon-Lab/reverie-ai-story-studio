@@ -106,6 +106,23 @@ export interface BuildInput {
    */
   phoneContext?: string;
   /**
+   * The living world from this speaker's side (shared/world/compose.ts): the
+   * hour, their own wants, what they know happened elsewhere. Dropped whole
+   * rather than cut.
+   */
+  worldContext?: string;
+  /**
+   * What the newest message does to this speaker (shared/mind/compose.ts).
+   * Read last, because it is about the very next thing they do.
+   */
+  mindContext?: string;
+  /**
+   * A message the world itself writes: an arrival, a consequence, a walk-on's
+   * answer. Replaces the narrator's own instructions, which forbid the dialogue
+   * a walk-on needs.
+   */
+  worldBeat?: string;
+  /**
    * Selector tail for the inline skill router — the roster the model picks the
    * *next* turn's skills from. Sits at the very end of the prompt because it is
    * bookkeeping, and bookkeeping must never come between the story and the reply.
@@ -128,6 +145,19 @@ const RECENT_MESSAGES = 3;
  * for the prompt inspector — a silently shortened memory block is how "why does
  * she not remember that?" becomes unanswerable.
  */
+/** Lose news before losing the person: what they want and who is here go last. */
+function trimWorldToTokens(text: string, maxTokens: number): string {
+  const lines = text.split('\n');
+  while (estimateTokens(lines.join('\n')) > maxTokens) {
+    const known = lines.findIndex((l) => l.startsWith('AWAY FROM'));
+    const at = known >= 0 ? known : lines.findIndex((l) => l === 'AROUND YOU');
+    if (at < 0) return trimBlockToTokens(lines.join('\n'), maxTokens);
+    const last = lines[at + 1]?.startsWith('- ') && lines[at + 2]?.startsWith('- ');
+    lines.splice(last ? at + 1 : at - 1, last ? 1 : lines[at + 1]?.startsWith('- ') ? 3 : 2);
+  }
+  return lines.join('\n');
+}
+
 function trimBlockToTokens(text: string, maxTokens: number): string {
   if (maxTokens <= 0) return '';
   if (estimateTokens(text) <= maxTokens) return text;
@@ -315,6 +345,8 @@ export function buildPrompt(input: BuildInput): PromptPlan {
       source: 'identityLock',
       msg: { role: 'system', content: userIdentityLock(persona, memberNames) },
     });
+  } else if (input.worldBeat) {
+    // The whole contract for this turn is `worldBeat`, at the end of the prompt.
   } else if (isNarratorTurn) {
     pre.push({
       source: 'identityLock',
@@ -323,7 +355,7 @@ export function buildPrompt(input: BuildInput): PromptPlan {
   } else if (isGroup) {
     pre.push({ source: 'identityLock', msg: { role: 'system', content: identityLock(card, group!, persona) } });
   }
-  if (input.director?.preAuthority && !draftScripted) {
+  if (input.director?.preAuthority && !draftScripted && !input.worldBeat) {
     pre.push({ source: 'director.preAuthority', msg: { role: 'system', content: input.director.preAuthority } });
   }
 
@@ -337,7 +369,9 @@ export function buildPrompt(input: BuildInput): PromptPlan {
   }
   // Live message style — character first-person for RP; dedicated third-person for narrator
   const styleInstr = buildMessageStylePrompt(input.messageStyle);
-  if (isNarratorTurn) {
+  if (input.worldBeat) {
+    /* prose, defined by the beat itself */
+  } else if (isNarratorTurn) {
     pre.push({
       source: 'messageStyleNarrator',
       msg: { role: 'system', content: buildNarratorStylePrompt() },
@@ -411,7 +445,7 @@ export function buildPrompt(input: BuildInput): PromptPlan {
   }
 
   // director weave sits with scenario-adjacent content
-  if (input.director?.sceneWeave && !draftScripted) {
+  if (input.director?.sceneWeave && !draftScripted && !input.worldBeat) {
     pre.push({ source: 'director.sceneWeave', msg: { role: 'system', content: input.director.sceneWeave } });
   }
   if (input.summary) {
@@ -433,6 +467,9 @@ export function buildPrompt(input: BuildInput): PromptPlan {
   // should give way first.
   // The phone is part of the scene, so it sits with memory — after what they
   // carry, before what they happen to be good at.
+  if (input.worldContext?.trim() && !draftScripted) {
+    pre.push({ source: 'world', msg: { role: 'system', content: input.worldContext.trim() } });
+  }
   if (input.phoneContext?.trim() && !draftScripted) {
     pre.push({ source: 'phone', msg: { role: 'system', content: input.phoneContext.trim() } });
   }
@@ -488,7 +525,12 @@ export function buildPrompt(input: BuildInput): PromptPlan {
   // ---- trailing nudges ----
   const tail: Slot[] = [];
   if (visibleHistory.length) tail.push({ source: 'continuityRules', msg: { role: 'system', content: CONTINUITY_RULES } });
-  if (isNarratorTurn) {
+  if (input.mindContext?.trim() && !draftScripted && !isNarratorTurn && !input.worldBeat) {
+    tail.push({ source: 'mind', msg: { role: 'system', content: input.mindContext.trim() } });
+  }
+  if (input.worldBeat) {
+    tail.push({ source: 'worldBeat', msg: { role: 'user', content: input.worldBeat } });
+  } else if (isNarratorTurn) {
     const recent = visibleHistory
       .slice(-6)
       .map((m) => `${m.speaker.displayName}: ${m.text}`)
@@ -755,12 +797,14 @@ export function buildPrompt(input: BuildInput): PromptPlan {
   const skillSlot = pre.find(s => s.source === 'skills');
   const summarySlot = pre.find(s => s.source === 'summary');
   const selectorSlot = tail.find(s => s.source === 'skillSelector');
+  const mindSlot = tail.find(s => s.source === 'mind');
   const decisionSlot = pre.find(s => s.source === 'decisionGuidance');
   const phoneSlot = pre.find(s => s.source === 'phone');
+  const worldSlot = pre.find(s => s.source === 'world');
   const injectionSlots = historySlots.filter(s => !s.messageId);
   const transcriptSlots = historySlots.filter(s => s.messageId && s.msg.content.trim());
-  const preFixed = pre.filter(s => s !== brainSlot && s !== skillSlot && s !== summarySlot && s !== decisionSlot && s !== phoneSlot);
-  const tailFixed = tail.filter(s => s !== selectorSlot);
+  const preFixed = pre.filter(s => s !== brainSlot && s !== skillSlot && s !== summarySlot && s !== decisionSlot && s !== phoneSlot && s !== worldSlot);
+  const tailFixed = tail.filter(s => s !== selectorSlot && s !== mindSlot);
   const separator: Slot = { source: 'newChat', msg: { role: 'system', content: sub(effectiveChatStart) } };
   const fixedTokens = [...preFixed, ...post, ...tailFixed, ...injectionSlots, separator].reduce((n, s) => n + cost(s), 0);
   // Preserve at least the last three complete messages and the latest human
@@ -817,7 +861,10 @@ export function buildPrompt(input: BuildInput): PromptPlan {
     if (kept && cost(kept) <= room) { used += cost(kept); return kept; }
     return null;
   }
+  const keptMind = admit(mindSlot, 320);
   const keptBrain = admit(brainSlot, Math.floor(budget / 3), trimBlockToTokens);
+  // Before the phone: who they are today outranks what is on a screen.
+  const keptWorld = admit(worldSlot, Math.min(1400, Math.max(700, Math.floor(budget * 0.1))), trimWorldToTokens);
   const keptPhone = admit(phoneSlot, Math.min(900, Math.floor(budget * 0.05)));
   const keptSkills = admit(skillSlot, Math.floor(budget * 0.35), trimSkillBlockToTokens);
   // Summaries are navigation aids, not indispensable authority. Drop a summary
@@ -828,6 +875,7 @@ export function buildPrompt(input: BuildInput): PromptPlan {
   const preWithBrain = pre.flatMap(s => {
     if (s === decisionSlot) return keptDecision ? [keptDecision] : [];
     if (s === phoneSlot) return keptPhone ? [keptPhone] : [];
+    if (s === worldSlot) return keptWorld ? [keptWorld] : [];
     if (s === brainSlot) return keptBrain ? [keptBrain] : [];
     if (s === skillSlot) return keptSkills ? [keptSkills] : [];
     if (s === summarySlot) return keptSummary ? [keptSummary] : [];
@@ -849,7 +897,7 @@ export function buildPrompt(input: BuildInput): PromptPlan {
   // Depth injections are charged as fixed, so a large injection cannot become
   // a barrier that accidentally removes newer conversation.
   const keptHistory = historySlots.filter(s => !s.messageId || keptIds.has(s.messageId));
-  const finalTail = tail.flatMap(s => s === selectorSlot ? (keptSelector ? [keptSelector] : []) : [s]);
+  const finalTail = tail.flatMap(s => s === mindSlot ? (keptMind ? [keptMind] : []) : s === selectorSlot ? (keptSelector ? [keptSelector] : []) : [s]);
   // ---- final assembly ----
   const slots: Slot[] = [
     ...preWithBrain,

@@ -287,7 +287,7 @@ export function FormattingDrawer({ onClose }: { onClose: () => void }) {
           </div>
         </div>
 
-        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 12 }}>
+        <div className="preset-actions">
           <button type="button" className="btn btn-primary btn-sm" disabled={!dirty} onClick={() => void save()}>
             Save
           </button>

@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { Range } from './Range';
 import { api } from '../api';
 /** Sampler sliders bound to the active preset. Reused in the Tune popover, chat rail, and Presets page. */
 import type { Preset } from '@shared/types';
@@ -41,7 +42,7 @@ export function SamplerControls({ compact = false }: { compact?: boolean }) {
   const rows = compact ? SAMPLERS.filter((s) => QUICK.includes(s.key)) : SAMPLERS;
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: compact ? 12 : 16 }}>
-      {!compact && <label className="field-label">
+      {!compact && <label className="field-label" style={{ display: 'flex', alignItems: 'flex-start', gap: 8 }}>
         <input type="checkbox" checked={preset.context_mode !== 'manual'} onChange={e => {
           patch({ context_mode: e.target.checked ? 'auto' : 'manual' });
           void commit();
@@ -56,6 +57,7 @@ export function SamplerControls({ compact = false }: { compact?: boolean }) {
               <label className="field-label" style={{ marginBottom: 0 }} title={s.hint}>{s.label}</label>
               <span className="slider-value">
                 <input
+                  aria-label={s.label}
                   disabled={automatic}
                   value={value}
                   onChange={(e) => patch({ [s.key]: Number(e.target.value) } as Partial<Preset>)}
@@ -64,9 +66,10 @@ export function SamplerControls({ compact = false }: { compact?: boolean }) {
               </span>
             </div>
             <div className="slider-row" style={{ gridTemplateColumns: '1fr' }}>
-              <input
+              <Range
                 disabled={automatic}
-                type="range" min={s.min} max={s.key === 'max_context' ? Math.max(value, modelContext ?? s.max) : s.max} step={s.step} value={value}
+                aria-label={`${s.label} slider`}
+                min={s.min} max={s.key === 'max_context' ? Math.max(value, modelContext ?? s.max) : s.max} step={s.step} value={value}
                 onChange={(e) => patch({ [s.key]: Number(e.target.value) } as Partial<Preset>)}
                 onMouseUp={() => commit()}
                 onTouchEnd={() => commit()}

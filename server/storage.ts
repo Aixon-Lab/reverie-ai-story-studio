@@ -49,6 +49,10 @@ export const dirs = {
   novels: path.join(DATA_DIR, 'novels'),
   /** The in-story phone, one file per conversation (shared/phone.ts). */
   phones: path.join(DATA_DIR, 'phones'),
+  /** The living world, one file per conversation (shared/world/types.ts). */
+  worlds: path.join(DATA_DIR, 'worlds'),
+  /** Lives per character and readings per conversation (server/mind/store.ts). */
+  minds: path.join(DATA_DIR, 'minds'),
 };
 
 export function ensureDataDirs(): void {

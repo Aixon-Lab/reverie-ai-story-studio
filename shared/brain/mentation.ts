@@ -411,5 +411,5 @@ export function describeMentation(report: MentationReport, name: string): string
   if (report.revalued.length) bits.push(`${report.revalued.length} older memor${report.revalued.length === 1 ? 'y' : 'ies'} started to feel different`);
   const moodShift = report.moodAfter.valence - report.moodBefore.valence;
   if (Math.abs(moodShift) > 0.08) bits.push(moodShift > 0 ? 'settled a little' : 'sank a little');
-  return bits.length ? `${name} ${bits.join('; ')}.` : `${name} was still.`;
+  return bits.length ? `${name}: ${bits.join('; ')}.` : `${name} was still.`;
 }

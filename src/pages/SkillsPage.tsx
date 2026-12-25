@@ -11,6 +11,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Skill, SkillMode } from '@shared/skills/types';
 import { MAX_SKILL_SHARE } from '@shared/skills/types';
+import { Range } from '../components/Range';
 import { api, streamSkillDraft, type SkillDraft } from '../api';
 import { useApp } from '../store';
 import { useConfirm } from '../components/ConfirmDialog';
@@ -205,8 +206,8 @@ export function SkillsPage() {
             <span className="field-label">
               Context share — {Math.round((cfg?.shareOfContext ?? 0.25) * 100)}%
             </span>
-            <input
-              type="range" min={5} max={Math.round(MAX_SKILL_SHARE * 100)} step={1}
+            <Range
+              min={5} max={Math.round(MAX_SKILL_SHARE * 100)} step={1}
               value={Math.round((cfg?.shareOfContext ?? 0.25) * 100)}
               onChange={(e) => void saveSettings({ skills: { ...cfg!, shareOfContext: Number(e.target.value) / 100 } })}
             />

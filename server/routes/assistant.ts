@@ -1,308 +1,153 @@
-/**
- * Reverie desk — a platform assistant with the open story on its desk.
- *
- * Same text connection as chat. Text only: no portraits, no photo bytes.
- * Memory is read with mutate:false so asking "what happened" does not rewrite
- * a character's mind.
- */
+/** Reverie Assistant: threads, questions about anything in the library, and changes to tagged messages. */
 import { Router } from 'express';
-import type { CharacterCard, ChatMessage } from '../../shared/types';
-import { bookToEntries } from '../../shared/codec/lorebook';
-import { scanWorldInfo } from '../../shared/engine/worldinfo';
-import { estimateTokens } from '../../shared/engine/tokens';
-import {
-  cardToAssistantMember,
-  packAssistantContext,
-  stripImagePayloads,
-} from '../../shared/engine/assistantContext';
-import { composeBrainContext } from '../../shared/brain/compose';
-import { cueFromContext, recall } from '../../shared/brain/retrieval';
-import { generateText, generateTextComplete } from '../providers/text';
-import { resolveContextLimit } from '../providers/contextLimits';
-import { runWithPurpose } from '../lib/sessionLog';
-import { loadSettings, loadPersonas, loadCharacter, loadPreset, loadLorebook } from './library';
-import { loadChatMeta, loadMessages, loadGroup } from './chats';
-import { loadBrainIfExists } from '../brain/store';
-import { chatSkillState } from '../skills/service';
-import { listSkills } from '../skills/store';
+import { MAX_TAGS, TAG_THREAD, threadTitle, type AssistantTurn, type AssistantView } from '../../shared/assistant';
+import { stripImagePayloads } from '../../shared/engine/assistantContext';
+import { answer } from '../assistant/agent';
+import { changeTagged, type Tagged } from '../assistant/tag';
+import { addTurns, changeThread, createThread, listThreads, loadThread, newTurn, removeAllThreads, removeThread } from '../assistant/threads';
 
 export const assistant = Router();
 
 const MAX_QUESTION = 8000;
-const MAX_HISTORY = 24;
+const text = (v: unknown, max: number) => (typeof v === 'string' ? stripImagePayloads(v).trim().slice(0, max) : '');
 
-type HistTurn = { role: 'user' | 'assistant'; content: string };
-
-function asHistory(raw: unknown): HistTurn[] {
-  if (!Array.isArray(raw)) return [];
-  const out: HistTurn[] = [];
-  for (const row of raw.slice(-MAX_HISTORY)) {
-    if (!row || typeof row !== 'object') continue;
-    const role = (row as HistTurn).role === 'assistant' ? 'assistant' : 'user';
-    const content = stripImagePayloads(String((row as HistTurn).content ?? '')).slice(0, MAX_QUESTION);
-    if (!content.trim()) continue;
-    out.push({ role, content });
-  }
-  return out;
+function viewOf(raw: any): AssistantView {
+  const path = text(raw?.path, 300);
+  return {
+    path: path.startsWith('/') ? path : '/', label: text(raw?.label, 120) || 'Reverie',
+    drawer: text(raw?.drawer, 60) || undefined, phone: raw?.phone === true, screen: text(raw?.screen, 6000) || undefined,
+  };
 }
 
-async function deskFor(chatId: string | undefined, question: string) {
-  const settings = await loadSettings();
-  const personas = await loadPersonas();
-  const persona = personas.find((p) => p.id === settings.activePersonaId) ?? personas[0];
-  const preset = await loadPreset(settings.activePresetId);
+assistant.get('/assistant/threads', async (_req, res, next) => {
+  try { res.json(await listThreads()); } catch (err) { next(err); }
+});
+assistant.delete('/assistant/threads', async (_req, res, next) => {
+  try { await removeAllThreads(); res.json({ ok: true }); } catch (err) { next(err); }
+});
 
-  if (!chatId) {
-    return {
-      settings,
-      preset,
-      pack: packAssistantContext({
-        hasChat: false,
-        persona: persona ? { name: persona.name, description: persona.description } : undefined,
-        characters: [],
-        transcript: [],
-        brains: [],
-        lore: [],
-        skills: [],
-        budgetTokens: 3000,
-      }),
-    };
-  }
-
-  let meta;
+/** Threads from the older Desk, which kept them in the browser. Safe to repeat. */
+assistant.post('/assistant/threads/import', async (req, res, next) => {
   try {
-    meta = await loadChatMeta(chatId);
-  } catch {
-    return deskFor(undefined, question);
-  }
-
-  const history = await loadMessages(chatId);
-  const visible = history.filter((m) => !m.hiddenFromPrompt && m.text?.trim());
-
-  let memberCards: CharacterCard[] = [];
-  let group = undefined as Awaited<ReturnType<typeof loadGroup>> | undefined;
-  if (meta.groupId) {
-    group = await loadGroup(meta.groupId);
-    memberCards = (await Promise.all(group.members.map((id) => loadCharacter(id).catch(() => null))))
-      .filter((c): c is CharacterCard => !!c);
-  } else if (meta.characterId) {
-    const card = await loadCharacter(meta.characterId).catch(() => null);
-    if (card) memberCards = [card];
-  }
-
-  let youCard: CharacterCard | undefined = persona
-    ? memberCards.find((c) =>
-        persona.id === `from-${c.id}` || c.name === persona.name)
-    : undefined;
-  if (!youCard && persona?.id.startsWith('from-')) {
-    youCard = await loadCharacter(persona.id.slice(5)).catch(() => undefined) ?? undefined;
-  }
-
-  const castNames = [
-    persona?.name,
-    ...memberCards.map((c) => c.name),
-  ].filter((n): n is string => !!n);
-
-  const brains: { name: string; text: string }[] = [];
-  if (settings.brain?.enabled !== false) {
-    for (const card of memberCards) {
-      try {
-        const brain = await loadBrainIfExists(chatId, card.id);
-        if (!brain) continue;
-        const recentText = visible.slice(-8).map((m) => `${m.speaker.displayName}: ${m.text}`).join('\n');
-        const cue = cueFromContext({
-          recentText: `${recentText}\n${question}`,
-          actors: castNames,
-          brain,
-          extraKeywords: question.toLowerCase().split(/\s+/).filter((w) => w.length > 3),
-        });
-        const recalled = recall(brain, cue, { mutate: false, limit: 18 });
-        const composed = composeBrainContext(brain, recalled.hits, {
-          budget: 900,
-          now: Date.now(),
-          presentActors: castNames.filter((n) => n !== card.name),
-          withHeader: false,
-        });
-        if (composed.text.trim()) brains.push({ name: card.name, text: composed.text });
-      } catch (err) {
-        console.error('[assistant] brain inspect failed', card.id, err);
-      }
+    for (const [key, rows] of Object.entries(req.body?.threads ?? {}).slice(0, 500)) {
+      if (!Array.isArray(rows)) continue;
+      const turns = rows.slice(-200).flatMap((m: any) => (text(m?.text, 1) ? [newTurn({ role: m.role === 'assistant' ? 'assistant' : 'user', text: text(m.text, 20_000) })] : []));
+      if (turns.length) await createThread({ id: `desk-${key}`.slice(0, 120), title: threadTitle(turns.find((t) => t.role === 'user')?.text ?? turns[0].text), turns });
     }
-  }
-
-  const wiEntries = [];
-  for (const bookId of settings.globalLorebooks ?? []) {
-    const book = await loadLorebook(bookId);
-    if (book) wiEntries.push(...book.entries);
-  }
-  for (const c of memberCards) {
-    if (c.character_book) wiEntries.push(...bookToEntries(c.character_book));
-    const world = c.extensions?.world;
-    if (typeof world === 'string' && world) {
-      const linked = await loadLorebook(world).catch(() => null);
-      if (linked) wiEntries.push(...linked.entries);
-    }
-  }
-
-  const scanTexts = visible.slice(-12).map((m) => m.text);
-  const wi = scanWorldInfo({
-    entries: wiEntries,
-    messages: [...scanTexts, question, meta.authorsNote?.text ?? ''],
-    extraScanText: [persona?.description, youCard?.description, youCard?.personality].filter(Boolean).join('\n'),
-    settings: {
-      scanDepth: settings.wiSettings?.depth ?? 12,
-      recursive: settings.wiSettings?.recursive ?? true,
-      caseSensitive: settings.wiSettings?.caseSensitive ?? false,
-      matchWholeWords: settings.wiSettings?.matchWholeWords ?? false,
-      budgetTokens: 1200,
-      maxRecursionSteps: settings.wiSettings?.maxRecursionSteps ?? 3,
-    },
-    countTokens: estimateTokens,
-    random: () => 0.5,
-  });
-  const lore = wi.activated.map((e) => e.content).filter(Boolean);
-
-  let skills: { name: string; description?: string }[] = [];
+    res.json({ ok: true });
+  } catch (err) { next(err); }
+});
+assistant.get('/assistant/threads/:id', async (req, res, next) => {
   try {
-    const state = chatSkillState(meta);
-    const ids = [...new Set([
-      ...state.active.map((a) => a.id),
-      ...state.forced,
-    ])].filter((id) => !state.muted.includes(id));
-    if (ids.length) {
-      const lib = await listSkills();
-      skills = ids.map((id) => {
-        const s = lib.find((x) => x.id === id);
-        return { name: s?.name ?? id, description: s?.description };
-      });
-    }
-  } catch {
-    skills = [];
-  }
+    const thread = await loadThread(req.params.id);
+    if (thread) return res.json(thread);
+    if (req.params.id === TAG_THREAD) return res.json({ id: TAG_THREAD, title: 'Tagged edits', createdAt: 0, updatedAt: 0, turns: [] });
+    res.status(404).json({ error: 'That thread was deleted.' });
+  } catch (err) { next(err); }
+});
+assistant.patch('/assistant/threads/:id', async (req, res, next) => {
+  try {
+    const title = text(req.body?.title, 80);
+    const thread = await changeThread(req.params.id, (t) => {
+      if (title && t.id !== TAG_THREAD) t.title = title;
+      if (req.body?.clear === true) t.turns = [];
+    });
+    res.status(thread ? 200 : 404).json(thread ?? { error: 'That thread was deleted.' });
+  } catch (err) { next(err); }
+});
+assistant.delete('/assistant/threads/:id', async (req, res, next) => {
+  try { await removeThread(req.params.id); res.json({ ok: true }); } catch (err) { next(err); }
+});
+/** Whether a change is in the story now. */
+assistant.patch('/assistant/threads/tags/turns/:turn', async (req, res, next) => {
+  try {
+    const state = req.body?.state === 'undone' ? 'undone' as const : 'applied' as const;
+    const thread = await changeThread(TAG_THREAD, (t) => {
+      const edit = t.turns.find((x) => x.id === req.params.turn)?.edits?.find((e) => e.messageId === req.body?.messageId);
+      if (edit) edit.state = state;
+    });
+    res.status(thread ? 200 : 404).json(thread ?? { error: 'That thread was cleared.' });
+  } catch (err) { next(err); }
+});
 
-  const limit = await resolveContextLimit(settings.textConnection);
-  const window = Math.min(limit.contextTokens, preset.max_context || limit.contextTokens);
-  const reserved = Math.min(1200, Math.max(256, preset.max_tokens || 800));
-  const budget = Math.max(1600, Math.floor((window - reserved) * 0.72));
-
-  const pack = packAssistantContext({
-    hasChat: true,
-    chatTitle: meta.title,
-    persona: persona ? { name: persona.name, description: persona.description } : undefined,
-    youCard: youCard ? cardToAssistantMember(youCard) : undefined,
-    characters: memberCards.map(cardToAssistantMember),
-    authorsNote: meta.authorsNote?.text,
-    scenarioOverride: meta.scenarioOverride,
-    summary: meta.summary,
-    variables: meta.variables,
-    director: meta.director
-      ? {
-          nudge: meta.director.nudge?.text,
-          intensity: meta.director.nudge?.intensity,
-          sceneGoal: meta.director.sceneGoal?.text,
-          cutTo: meta.director.cutTo,
-          prefer: meta.director.prefer,
-        }
-      : undefined,
-    transcript: visible.map((m: ChatMessage) => ({
-      name: m.speaker.displayName,
-      text: m.text,
-    })),
-    brains,
-    lore,
-    skills,
-    budgetTokens: budget,
-  });
-
-  return { settings, preset, pack };
+/** Ends with the client: leaving, or pressing Stop, cancels the model call. */
+function untilClosed(res: import('express').Response): AbortSignal {
+  const stop = new AbortController();
+  res.on('close', () => { if (!res.writableEnded) stop.abort(); });
+  return stop.signal;
 }
+
+assistant.post('/assistant/tag', async (req, res) => {
+  const chatId = text(req.body?.chatId, 200);
+  const ask = text(req.body?.question, MAX_QUESTION);
+  const tagged: Tagged[] = (Array.isArray(req.body?.tagged) ? req.body.tagged : []).slice(0, MAX_TAGS)
+    .filter((t: any) => typeof t?.messageId === 'string' && typeof t.text === 'string' && t.text.trim())
+    .map((t: any) => ({ messageId: t.messageId, name: text(t.name, 120) || 'Someone', text: t.text }));
+  if (!ask) return res.status(400).json({ error: 'Say what to change.' });
+  if (!chatId || !tagged.length) return res.status(400).json({ error: 'Tag a message first.' });
+  const signal = untilClosed(res);
+  try {
+    const thread = await createThread({ id: TAG_THREAD, title: 'Tagged edits' });
+    const out = await changeTagged({ chatId, tagged, ask, history: thread.turns, signal });
+    if (signal.aborted) return;
+    const turns = [
+      newTurn({ role: 'user', text: ask, where: text(req.body?.where, 120) || undefined, tags: tagged.map((t) => ({ chatId, messageId: t.messageId, name: t.name, text: t.text.slice(0, 200) })) }),
+      newTurn({ role: 'assistant', text: out.text, ...(out.edits.length ? { edits: out.edits } : {}) }),
+    ];
+    await addTurns(TAG_THREAD, turns);
+    res.json({ turns });
+  } catch (err: any) {
+    if (!signal.aborted) res.status(err?.status ?? 502).json({ error: err?.message ?? 'The change could not be made.' });
+  }
+});
 
 assistant.post('/assistant', async (req, res) => {
-  const question = stripImagePayloads(String(req.body?.question ?? '')).trim().slice(0, MAX_QUESTION);
+  const question = text(req.body?.question, MAX_QUESTION);
   if (!question) return res.status(400).json({ error: 'Ask a question first.' });
-  const chatId = typeof req.body?.chatId === 'string' && req.body.chatId.trim()
-    ? String(req.body.chatId).trim()
-    : undefined;
-  const prior = asHistory(req.body?.history);
+  const view = viewOf(req.body?.view);
+  const asked = text(req.body?.threadId, 200);
+  if (asked === TAG_THREAD) return res.status(400).json({ error: 'Tag a message to use this thread.' });
 
-  let desk;
+  let history: AssistantTurn[] = [];
+  let threadId = '';
   try {
-    desk = await deskFor(chatId, question);
+    const existing = asked ? await loadThread(asked) : null;
+    const thread = existing ?? await createThread({ title: threadTitle(question) });
+    threadId = thread.id;
+    history = thread.turns;
+    if (req.body?.retry === true) {
+      const from = history.findLastIndex((t) => t.role === 'user');
+      if (from >= 0) { history = history.slice(0, from); await changeThread(threadId, (t) => { t.turns = t.turns.slice(0, from); }); }
+    }
+    await changeThread(threadId, (t) => {
+      if (!t.turns.length) t.title = threadTitle(question);
+      t.turns.push(newTurn({ role: 'user', text: question, where: view.label })); t.updatedAt = Date.now();
+    });
   } catch (err: any) {
-    return res.status(500).json({ error: err?.message ?? 'Could not load the story desk.' });
+    return res.status(500).json({ error: err?.message ?? 'The thread could not be saved.' });
   }
-
-  const { settings, preset, pack } = desk;
-  const messages = [
-    { role: 'system' as const, content: pack.system },
-    ...prior.map((t) => ({ role: t.role, content: t.content })),
-    { role: 'user' as const, content: question },
-  ];
-
-  const maxTokens = Math.min(1200, Math.max(256, Math.floor(preset.max_tokens || 800)));
-  const genParams = {
-    temperature: Math.min(preset.temperature ?? 0.7, 0.5),
-    top_p: preset.top_p ?? 1,
-    max_tokens: maxTokens,
-    stream: true as const,
-  };
 
   res.setHeader('Content-Type', 'text/event-stream');
   res.setHeader('Cache-Control', 'no-cache');
   res.setHeader('Connection', 'keep-alive');
-  const send = (event: string, data: unknown) => res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
-
-  let full = '';
-  let aborted = false;
-  let streamHandle: Awaited<ReturnType<typeof generateText>> | null = null;
-  const markAborted = () => {
-    if (aborted) return;
-    aborted = true;
-    try { streamHandle?.abort(); } catch { /* ignore */ }
-  };
-  res.on('close', () => {
-    if (!res.writableEnded) markAborted();
-  });
-
+  const signal = untilClosed(res);
+  const send = (event: string, data: unknown) => { if (!signal.aborted && !res.writableEnded) res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`); };
+  send('thread', { id: threadId });
+  let shown = '';
   try {
-    streamHandle = await runWithPurpose('assistant:desk', () =>
-      generateText(settings.textConnection, messages, genParams));
-    if (aborted) {
-      streamHandle.abort();
-      if (!res.writableEnded) res.end();
-      return;
-    }
-    for await (const delta of streamHandle.deltas) {
-      if (aborted) break;
-      full += delta;
-      if (delta) send('delta', { text: delta });
-    }
+    const out = await answer({
+      question, view, history, signal,
+      onDelta: (t) => { shown += t; send('delta', { text: t }); },
+      onReset: () => { shown = ''; send('reset', {}); },
+      onStep: (step) => send('step', step),
+    });
+    const said = signal.aborted ? shown.trim() : out.text;
+    if (said) await addTurns(threadId, [newTurn({ role: 'assistant', text: said, ...(out.steps.length ? { steps: out.steps } : {}), ...(signal.aborted ? { stopped: true } : {}) })]);
+    if (said) send('done', { text: said });
+    else send('error', { message: 'The model returned nothing. Try again.' });
   } catch (err: any) {
-    if (!res.writableEnded) {
-      send('error', { message: err?.message ?? 'The desk could not reach the model.' });
-      res.end();
-    }
-    return;
+    if (shown.trim()) await addTurns(threadId, [newTurn({ role: 'assistant', text: shown.trim(), stopped: true })]).catch(() => undefined);
+    send('error', { message: err?.message ?? 'The assistant could not reach the model.' });
   }
-
-  if (aborted) {
-    if (!res.writableEnded) res.end();
-    return;
-  }
-
-  if (!full.trim()) {
-    try {
-      full = await generateTextComplete(settings.textConnection, messages, {
-        ...genParams,
-        stream: false,
-      });
-      if (full) send('delta', { text: full });
-    } catch (err: any) {
-      send('error', { message: err?.message ?? 'The model returned nothing.' });
-      return res.end();
-    }
-  }
-
-  send('done', { text: full, tokens: pack.tokens });
-  res.end();
+  if (!res.writableEnded) res.end();
 });

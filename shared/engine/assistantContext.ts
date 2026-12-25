@@ -1,5 +1,5 @@
 /**
- * Desk-assistant context pack.
+ * Reverie Assistant context pack.
  *
  * Omniscient over the open story's *text* — persona, cards, author's note,
  * transcript, memory, lore, skills — and never over images. The packer is pure
@@ -23,6 +23,8 @@ export interface AssistantCastMember {
 }
 
 export interface AssistantTranscriptLine {
+  /** Position in the whole chat, so an answer can point at a line. */
+  n?: number;
   name: string;
   text: string;
 }
@@ -95,15 +97,17 @@ export function renderCastMember(c: AssistantCastMember): string {
 
 function instructions(hasChat: boolean): string {
   return [
-    'You are Reverie — the desk assistant for this story platform. You are not a character in the scene.',
-    'The user asks you ABOUT the story: the open chat, who they are playing, the author\'s note, the cast sheets, memories, lore, and anything else on the desk below.',
-    'Answer from that desk. Quote or name the source when it helps (author\'s note, a chat line, a character sheet, a memory). If it is not on the desk, say you do not have it — do not invent wardrobe, locations, or events.',
-    'You never receive images or portraits. Do not claim to see a picture.',
-    'You do not post into the story chat. Stay out of character unless they explicitly ask you to draft a line for them.',
+    'You are Reverie Assistant, the helper built into this story app. You are not a character in the scene.',
+    'You know what the user has open right now, and you can look up anything else in their library.',
+    'Answer from what is here or from what you looked up. Never invent wardrobe, places or events. If something is not here, look before saying you do not know, then say plainly what you searched.',
+    'Name the source when it helps: a chat and its line number, a character sheet, a memory.',
+    'You never receive images. Described photos reach you as words; do not claim to have seen a picture.',
+    'You can read but not change anything. If the user wants a message in a chat changed, tell them to press Tag on that message.',
+    'Stay out of character unless they ask you to draft something in a voice.',
     hasChat
-      ? 'A story is open. Prefer the current author\'s note and recent transcript when the user asks what is happening or what someone is wearing or doing right now.'
-      : 'No story is open. You still know who the user is playing as. Invite them to open a chat if the question needs a scene.',
-    'Keep answers concise unless they ask for detail. Proper sentences. No meta about "the system prompt".',
+      ? 'A story is open. Questions without a name in them are about this story. For what someone is wearing or doing now, prefer the author\'s note and the latest messages.'
+      : 'No story is open. If the question is about one, find it.',
+    'Be brief unless they ask for detail. Plain sentences, a short list only when it is really a list, no tables.',
   ].join('\n');
 }
 
@@ -140,8 +144,9 @@ function trimTranscript(lines: AssistantTranscriptLine[], maxTokens: number): st
   const rendered: string[] = [];
   let used = 0;
   for (let i = lines.length - 1; i >= 0; i--) {
-    const line = `${stripImagePayloads(lines[i].name)}: ${stripImagePayloads(lines[i].text)}`.trim();
-    if (!line || line === ':') continue;
+    const said = stripImagePayloads(lines[i].text).trim();
+    if (!said) continue;
+    const line = `${lines[i].n ? `#${lines[i].n} ` : ''}${stripImagePayloads(lines[i].name)}: ${said}`;
     const cost = estimateTokens(line) + 1;
     if (used + cost > maxTokens && rendered.length) break;
     rendered.push(line);

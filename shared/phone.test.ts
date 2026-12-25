@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  archetypeWeights, arrivalTimes, canSee, composePhoneContext, emptyPhone, idsForCharacter, planCrowd,
+  archetypeWeights, arrivalTimes, canSee, composePhoneContext, emptyPhone, photoLine, idsForCharacter, planCrowd,
   sanitizeHandle, seededRandom, trimPhone, type GramPersona, type PhoneState,
 } from './phone';
 
@@ -159,5 +159,38 @@ describe('viewPhone', () => {
     expect(later.threads[0].messages).toHaveLength(3);
     expect(later.unread.messages).toBe(2);
     expect(later.gram.posts[0].likes).toBe(100);
+  });
+});
+
+describe('a photo in words', () => {
+  const PHOTO = 'Iris leans on the pier rail at dusk with two coffees. A chip tray behind her is marked "DOCK 9".';
+  const busy = () => {
+    const now = 1_000_000_000;
+    const s = emptyPhone('c', { name: 'Iris', appearance: '' }, now);
+    s.gram.personas = [{ id: 'p-theo', handle: 'theo', displayName: 'Theo', characterId: 'theo', archetype: 'friend', vibe: '', bio: '', followsMe: true, iFollow: true, hue: 0, followers: 1 }];
+    s.events = [{ id: 'post', at: now - 9e5, actor: 'me', kind: 'post', summary: `Iris posted on Gram: ${photoLine(PHOTO)}`, audience: 'followers', postId: 'g', photo: PHOTO },
+      ...Array.from({ length: 30 }, (_, i) => ({ id: `c${i}`, at: now - 8e5 + i, actor: `x${i}`, kind: 'comment' as const, summary: `@x${i} commented: nice`, audience: 'followers' as const, postId: 'g' }))];
+    return { s, now };
+  };
+
+  it('keeps the whole photo in the story however many comments follow it', () => {
+    const { s, now } = busy();
+    const block = composePhoneContext(s, { speakerCharacterId: 'theo', speakerName: 'Theo', now });
+    expect(block).toContain('DOCK 9');
+    expect(block).toContain('Iris posted on Gram');
+  });
+
+  it('is not known to someone who never opened it or cannot see the account', () => {
+    const { s, now } = busy();
+    const look = () => composePhoneContext(s, { speakerCharacterId: 'theo', speakerName: 'Theo', now });
+    s.events.push({ id: 'ig', at: now - 1, actor: 'p-theo', kind: 'ignore', summary: 'Theo did not open it', audience: ['p-theo'], postId: 'g' });
+    expect(look()).not.toContain('DOCK 9');
+    s.events.pop(); s.gram.account.private = true; s.gram.personas[0].followsMe = false;
+    expect(look()).not.toContain('DOCK 9');
+  });
+
+  it('has a first line that stands alone and never cuts a word', () => {
+    expect(photoLine(PHOTO)).toBe('Iris leans on the pier rail at dusk with two coffees.');
+    expect(photoLine('word '.repeat(80), 50)).toMatch(/^(word ?)+\u2026$/);
   });
 });

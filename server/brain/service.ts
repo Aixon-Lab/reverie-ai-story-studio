@@ -1,3 +1,6 @@
+import { adultOf } from '../../shared/mind/live';
+import { momentsAsk, natureOf, readMoments } from '../mind/service';
+import { addPercepts } from '../mind/store';
 import { transcriptWindows } from '../../shared/brain/transcriptWindows';
 import { estimateTokens } from '../../shared/engine/tokens';
 import { requestBudget } from '../../shared/engine/contextBudget';
@@ -152,6 +155,17 @@ export async function initBrain(
       const d = Math.max(-max, Math.min(max, drift[i] ?? 0));
       brain.traits[axis] = clampSigned(brain.disposition[axis] + d);
     });
+
+    // A mind that has lived through nothing yet starts out carrying what its life left it with.
+    const { nature, formed } = await natureOf(card);
+    if (formed && brain.psyche && brain.psyche.scenes === 0) {
+      const { beliefs, stress } = adultOf(nature);
+      brain.psyche.attachment = {
+        anxiety: clamp01(0.75 - 0.7 * beliefs.iMatter.p + 0.15 * nature.temperament.fear),
+        avoidance: clamp01(0.4 * beliefs.peopleHarm.p + 0.3 * (1 - beliefs.helpComes.p) + 0.3 * beliefs.opennessPunished.p),
+      };
+      brain.psyche.load = { ...brain.psyche.load, level: Math.max(brain.psyche.load.level, 0.5 * stress) };
+    }
 
     brain.characterName = card.name;
     await saveBrain(brain);
@@ -516,13 +530,13 @@ export async function runConsolidation(opts: ConsolidateOptions): Promise<Consol
     const limits = await Promise.all(encoderConns.map(c => resolveContextLimit(c)));
     const encoderOutput = Math.min(3500, ...limits.map(l => l.maxOutputTokens ?? 3500), Math.floor(Math.min(...limits.map(l => l.contextTokens)) / 4));
     const encoderInput = Math.min(...limits.map(l => requestBudget({ presetContext: l.contextTokens, reservedOutput: encoderOutput }).inputBudget));
-    const blankPrompt = brainEncoderPrompt({ character: cardContext(opts.card), brain, transcript: '', candidates, cast: opts.cast, isGroup: opts.isGroup });
+    const blankPrompt = brainEncoderPrompt({ character: cardContext(opts.card), brain, extra: momentsAsk(opts.card.name), transcript: '', candidates, cast: opts.cast, isGroup: opts.isGroup });
     const encoderRoom = encoderInput - estimateTokens(blankPrompt.system) - estimateTokens(blankPrompt.user) - estimateTokens(ENCODER_RETRY_NOTE) - 64;
     const windows = gate.action === 'escalate' ? transcriptWindows(turns, Math.min(8000, encoderRoom)) : [];
     for (const windowTurns of windows) {
       let windowEvents: AppraisedEvent[] = [];
       const learnedBefore = learned;
-      const p = brainEncoderPrompt({ character: cardContext(opts.card), brain,
+      const p = brainEncoderPrompt({ character: cardContext(opts.card), brain, extra: momentsAsk(opts.card.name),
         transcript: windowTurns.map(t => `[id=${t.id}] ${turnLine(t)}`).join('\n'), candidates, cast: opts.cast, isGroup: opts.isGroup });
 
       for (let attempt = 0; attempt < 2 && !windowEvents.length; attempt++) {
@@ -543,6 +557,9 @@ export async function runConsolidation(opts: ConsolidateOptions): Promise<Consol
           ));
           lastRaw = String(raw ?? '');
           const parsed = parseModelJson(raw, 'Brain encoder');
+          // The same reading, kept for the mind: what each message was, to them.
+          const moments = readMoments(pluck(parsed, 'moments'), fresh, opts.card);
+          if (Object.keys(moments).length) await addPercepts(opts.chatId, opts.card.id, moments).catch(() => undefined);
           learned += applyLearning(brain, pluck(parsed, 'learning'), turns, now, () => randomUUID());
           windowEvents = normalizeEvents(extractEvents(parsed), brain, windowTurns);
           // Worth keeping even from an eventless response: the story may have moved
@@ -693,6 +710,10 @@ export interface BrainContextInput {
    * actually reaches volition rather than only the prompt.
    */
   director?: DirectorState;
+  /** The living world already says what they want; two motives would fight. */
+  omitIntention?: boolean;
+  /** The mind already says what this moment does to them (shared/mind). */
+  omitMoment?: boolean;
 }
 
 export interface BrainContextResult {
@@ -873,6 +894,7 @@ export async function buildBrainContext(input: BrainContextInput): Promise<Brain
           && m.speaker.displayName === entry.card.name)
         .slice(-4)
         .map((m) => m.text),
+      input.omitMoment,
     );
     const stateTokens = state ? estimateBrainTokens(state) + 4 : 0;
     const learning = composeLearning(entry.brain, recentText,
@@ -884,6 +906,7 @@ export async function buildBrainContext(input: BrainContextInput): Promise<Brain
       presentActors: input.cast,
       countTokens: estimateBrainTokens,
       withHeader: true,
+      omitIntention: input.omitIntention,
     });
     if (!composed.text.trim() && !state && !learning.text) return;
 
@@ -967,6 +990,7 @@ function composeStateBlock(
   theirTurns: string[] = [],
   /** The character's own recent turns, oldest first — the drift sample. */
   ownTurns: string[] = [],
+  omitMoment = false,
 ): string {
   const psyche = brain.psyche;
   if (!psyche) return '';
@@ -1081,6 +1105,7 @@ function composeStateBlock(
     stance: stance.line,
     conviction: conviction.line,
     drift: drift.line,
+    omitMoment,
     params: DEFAULT_PSYCHE_PARAMS,
   });
 }

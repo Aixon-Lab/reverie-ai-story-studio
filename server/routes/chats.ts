@@ -15,6 +15,8 @@ import {
 } from '../../shared/engine/timeline';
 import { loadTimelineForChat, metaSnapshot, saveTimeline, timelineFile } from './timelineStore';
 import { deleteBrainsForChat } from '../brain/store';
+import { deleteWorld } from '../world/store';
+import { deletePercepts } from '../mind/store';
 import { archiveRetrieval } from '../retrieval/service';
 
 export const chats = Router();
@@ -306,6 +308,8 @@ chats.delete('/chats/:id', async (req, res) => {
       await fs.rm(timelineFile(cid), { force: true });
       // Minds belong to the conversation — they do not outlive it.
       await deleteBrainsForChat(cid);
+      await deleteWorld(cid);
+      await deletePercepts(cid);
     }
     await fs.rm(path.join(dirs.groups, `${groupId}.json`), { force: true });
     return res.json({ ok: true, deletedGroupId: meta.groupId });
@@ -316,6 +320,8 @@ chats.delete('/chats/:id', async (req, res) => {
   await fs.rm(msgsFile(id), { force: true });
   await fs.rm(timelineFile(id), { force: true });
   await deleteBrainsForChat(id);
+  await deleteWorld(id);
+  await deletePercepts(id);
   res.json({ ok: true });
 });
 
@@ -523,6 +529,8 @@ chats.delete('/groups/:id', async (req, res) => {
     await fs.rm(msgsFile(cid), { force: true });
     await fs.rm(timelineFile(cid), { force: true });
     await deleteBrainsForChat(cid);
+    await deleteWorld(cid);
+    await deletePercepts(cid);
     removedChats += 1;
   }
   await fs.rm(path.join(dirs.groups, `${groupId}.json`), { force: true });

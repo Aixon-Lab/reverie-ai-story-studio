@@ -49,6 +49,8 @@ export function FormattedMessage({
       {segments.map((seg, i) => {
         const rule = rules.find((r) => r.id === seg.ruleId);
         const css = styleRuleCss(rule, seg.role) as React.CSSProperties;
+        // Stress leans the other way from its line, so it shows in slanted text too.
+        if (seg.stress) css.fontStyle = css.fontStyle === 'italic' ? 'normal' : 'italic';
         return (
           <span key={i} className={`fmt-seg fmt-${seg.role}`} style={css}>
             {seg.text}

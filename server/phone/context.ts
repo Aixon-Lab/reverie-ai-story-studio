@@ -52,7 +52,7 @@ export async function loadStoryContext(chatId: string): Promise<StoryContext> {
     const group = await loadGroup(meta.groupId);
     playAs = group.playAs;
     members = (await Promise.all(group.members.map((id) => loadCharacter(id).catch(() => null))))
-      .filter((c): c is CharacterCard => !!c && !group.disabledMembers.includes(c.id));
+      .filter((c): c is CharacterCard => !!c);
   } else if (meta.characterId) {
     members = [await loadCharacter(meta.characterId)];
   }

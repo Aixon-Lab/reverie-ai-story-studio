@@ -25,7 +25,7 @@ import type { PhoneSettings } from './types';
  */
 export const DEFAULT_PHONE_SETTINGS: PhoneSettings = {
   camera: 'openai', openaiModel: 'gpt-image-1-mini', openaiZdrConfirmed: false,
-  openrouterModel: 'google/gemini-2.5-flash-image', quality: 'medium',
+  openrouterModel: 'google/gemini-2.5-flash-image', quality: 'low',
 };
 
 export type GramArchetype =
@@ -63,6 +63,9 @@ export interface GramPersona {
   /** Generated monogram colour; personas have no photos of their own. */
   hue: number;
   followers: number;
+  /** Left the current cast; their saved conversation remains, but they do not act. */
+  inactive?: boolean;
+  blocked?: boolean;
 }
 
 export interface GramComment {
@@ -95,6 +98,14 @@ export interface GramPost {
   /** Cast who opened it and moved on — the story knows; the post does not show it. */
   viewedBy: string[];
   comments: GramComment[];
+  likedByMe?: boolean;
+  savedByMe?: boolean;
+  /** Real local video for a reel; videos never go to a cloud vision service. */
+  videoId?: string;
+  kind?: 'post' | 'story' | 'reel';
+  expiresAt?: number;
+  /** Delivery time of each named like, independent of the interpolated count. */
+  likeTimes?: Record<string, number>;
   /** Read off the picture and caption by the decision model, 0 (mild) … 4 (very provocative). */
   heat?: number;
 }
@@ -108,6 +119,7 @@ export interface PhoneMessage {
   imageId?: string;
   imageText?: string;
   at: number;
+  postId?: string;
 }
 
 export interface PhoneThread {
@@ -121,6 +133,9 @@ export interface PhoneThread {
   readUpTo: number;
   /** Members who saw the latest message and chose not to answer (yet). */
   leftOnRead?: string[];
+  readReceipts?: { member: string; at: number; messageId: string }[];
+  needsReply?: string;
+  processedReply?: string;
 }
 
 export interface PhoneContact {
@@ -129,6 +144,7 @@ export interface PhoneContact {
   characterId?: string;
   /** e.g. "Mum", "Work", set by the model from the story. */
   note?: string;
+  inactive?: boolean;
 }
 
 export interface PhoneEvent {
@@ -142,6 +158,8 @@ export interface PhoneEvent {
   audience: string[] | 'public' | 'followers';
   threadId?: string;
   postId?: string;
+  /** Everything the shared photo shows, when this event shared one. `summary` holds only its first line. */
+  photo?: string;
 }
 
 export interface PhoneNotification {
@@ -170,6 +188,7 @@ export interface PhoneState {
   version: 1;
   chatId: string;
   createdAt: number;
+  instanceId?: string;
   owner: { name: string; characterId?: string; appearance: string };
   contacts: PhoneContact[];
   threads: PhoneThread[];
@@ -177,15 +196,44 @@ export interface PhoneState {
   notifications: PhoneNotification[];
   events: PhoneEvent[];
   /** Photos taken or received, newest first. */
-  gallery: { imageId: string; text: string; at: number }[];
+  gallery: PhoneGalleryItem[];
   /** Last time the cast were asked whether anyone texts first. */
   pulseAt?: number;
+  feedAt?: number;
+  storyCursor?: string;
+  storyActions?: Record<string, { revision: number; postIds: string[]; messageIds: string[]; eventIds: string[] }>;
+  /** Saved devices when the human changes which character they are playing. */
+  ownerDevices?: Record<string, Omit<PhoneState, 'ownerDevices'>>;
+  /** Every unnamed follower has a deterministic, persistent persona in this population. */
+  population?: { seed: string; followers: number; following: number; setting: string };
   settings: {
     /** Cast members text first when the story gives them reason to. */
     proactive: boolean;
     /** Feed phone activity to the roleplay prompt. */
     tellStory: boolean;
   };
+}
+
+export interface PhoneGalleryItem {
+  imageId: string;
+  text: string;
+  at: number;
+  /** A photo that exists only as words: `imageId` names it, but there is no picture file. */
+  described?: boolean;
+}
+
+/** Longest full description of one photo. */
+export const PHOTO_WORDS_MAX = 2400;
+
+/**
+ * A photo in one line. Described photos open with a sentence that stands on
+ * its own, so lists, notifications and event lines can use just that.
+ */
+export function photoLine(text: string, max = 200): string {
+  const t = String(text ?? '').replace(/\s+/g, ' ').trim();
+  const first = /^.{20,}?[.!?]["'\u201D\u2019)]?(?=\s|$)/.exec(t)?.[0] ?? t;
+  if (first.length <= max) return first;
+  return `${first.slice(0, max - 1).replace(/\s+\S*$/, '')}\u2026`;
 }
 
 /** Cap stored history so a long story cannot grow the phone file without bound. */
@@ -253,16 +301,31 @@ export function composePhoneContext(state: PhoneState | null, opts: {
   speakerName: string;
   now: number;
   maxEvents?: number;
+  maxChars?: number;
 }): string {
   if (!state || !state.settings.tellStory || !state.events.length) return '';
   const viewer = opts.speakerCharacterId ? idsForCharacter(state, opts.speakerCharacterId) : null;
-  const visible = state.events
+  const known = state.events
     .filter((e) => e.at <= opts.now && opts.now - e.at < 3 * 864e5)
-    .filter((e) => canSee(state, e, viewer))
-    .slice(-(opts.maxEvents ?? 10));
+    .filter((e) => canSee(state, e, viewer));
+  const visible = known.slice(-(opts.maxEvents ?? 10));
   if (!visible.length) return '';
   const owner = state.owner.name;
-  const lines = visible.map((e) => `- (${ago(opts.now - e.at)}) ${e.summary}`);
+  // Preserve whole event statements; cutting a sentence could discard a negation.
+  const lines: string[] = [];
+  let used = 0;
+  for (const e of visible.slice().reverse()) {
+    const line = `- (${ago(opts.now - e.at)}) ${e.summary}`;
+    if (used + line.length > (opts.maxChars ?? 2600)) continue;
+    lines.unshift(line); used += line.length;
+  }
+  if (!lines.length) return '';
+  // The latest photo in full, looked up past the event cap: a busy comment
+  // section must not push out the picture everyone is commenting on. Someone who
+  // left the notification unopened never saw it.
+  const unopened = new Set(viewer ? known.filter((e) => e.kind === 'ignore' && e.postId && viewer.has(e.actor)).map((e) => e.postId) : []);
+  const photo = known.findLast((e) => e.photo && !(e.postId && unopened.has(e.postId)));
+  if (photo) lines.push(`What the latest photo shows (${ago(opts.now - photo.at)}, ${photo.summary.split(':')[0]}): ${photo.photo}`);
   return [
     `[Phone activity — things ${viewer ? `${opts.speakerName} could know about` : 'visible on ' + owner + "'s phone"}. Real events in the story world, happening alongside the scene.]`,
     ...lines,
@@ -393,20 +456,28 @@ export function viewPhone(state: PhoneState, now: number): PhoneView {
   const threads = state.threads.map((t) => {
     const next = t.messages.find((m) => m.at > now && m.from !== 'me');
     if (next && next.at - now < 25_000) typing[t.id] = [next.from];
-    return { ...t, messages: t.messages.filter((m) => m.at <= now) };
+    const lastSent = t.messages.filter(m => m.from === 'me' && m.at <= now).at(-1)?.id;
+    const receipts = t.readReceipts?.filter(r => r.at <= now && r.messageId === lastSent) ?? [];
+    const { needsReply: _pending, processedReply: _processed, ...visible } = t;
+    return { ...visible, messages: t.messages.filter((m) => m.at <= now), readReceipts: receipts,
+      leftOnRead: t.readReceipts ? receipts.map(r => r.member) : t.leftOnRead };
   });
-  const posts = state.gram.posts.map((p) => {
+  const posts = state.gram.posts.filter(p => p.at <= now && (!p.expiresAt || p.expiresAt > now)).map((p) => {
     let likes = p.likes;
     if (p.likesFrom && p.likesTo && now < p.likesTo) {
       const f = Math.max(0, Math.min(1, (now - p.likesFrom) / (p.likesTo - p.likesFrom)));
       likes = Math.round(p.likes * Math.sqrt(f));
     }
-    return { ...p, likes, comments: p.comments.filter((c) => c.at <= now), likedBy: p.likedBy.slice(0, Math.max(0, Math.round(p.likedBy.length * (likes / Math.max(1, p.likes))))) };
+    const { likeTimes: _times, ...visible } = p;
+    return { ...visible, likes: likes + (p.likedByMe ? 1 : 0), viewedBy: [], comments: p.comments.filter((c) => c.at <= now),
+      likedBy: p.likeTimes ? p.likedBy.filter(id => (p.likeTimes![id] ?? Infinity) <= now)
+        : p.likedBy.slice(0, Math.max(0, Math.round(p.likedBy.length * (likes / Math.max(1, p.likes))))) };
   });
   const notifications = state.notifications.filter((n) => n.at <= now);
   const unreadIn = (app: PhoneThread['app']) => threads.filter((t) => t.app === app).reduce((n, t) => n + Math.max(0, t.messages.length - t.readUpTo), 0);
+  const { ownerDevices: _devices, population: _population, storyCursor: _cursor, storyActions: _sources, ...visibleState } = state;
   return {
-    ...state, threads, gram: { ...state.gram, posts }, notifications,
+    ...visibleState, gallery: state.gallery.filter(g => g.at <= now), threads, gram: { ...state.gram, posts }, notifications,
     events: state.events.filter((e) => e.at <= now), typing, now,
     unread: { messages: unreadIn('messages'), gram: unreadIn('gram'), notifications: notifications.filter((n) => !n.read).length },
   };

@@ -198,10 +198,12 @@ function TerminalRow({
         <span className="term-purpose">{entry.purpose}</span>
         <span className="term-model">{entry.provider}/{entry.model}</span>
         <span className="term-meta">
-          {entry.durationMs !== undefined && `${(entry.durationMs / 1000).toFixed(2)}s`}
-          {entry.chars?.prompt ? ` · ${fmt(entry.chars.prompt)} in` : ''}
-          {entry.chars?.completion ? ` · ${fmt(entry.chars.completion)} out` : ''}
-          {entry.streamed && entry.phase === 'request' ? ' · stream' : ''}
+          {[
+            entry.durationMs !== undefined && `${(entry.durationMs / 1000).toFixed(2)}s`,
+            entry.chars?.prompt && `${fmt(entry.chars.prompt)} in`,
+            entry.chars?.completion && `${fmt(entry.chars.completion)} out`,
+            entry.streamed && entry.phase === 'request' && 'stream',
+          ].filter(Boolean).join(' · ')}
         </span>
       </button>
 

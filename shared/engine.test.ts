@@ -575,3 +575,51 @@ describe('foreign speaker truncation (out-of-turn safety net)', () => {
     expect(truncateAtForeignSpeaker(text, 'Maya Calder', ['Alex'])).toBe(text);
   });
 });
+
+describe('message style looks', () => {
+  const NOW = Object.fromEntries(defaultMessageStyle().rules.map((r) => [r.role, r.color]));
+  const saved = (patch: Record<string, unknown>, role = 'action') => {
+    const rules = defaultMessageStyle().rules.map((r) => (r.role === role
+      ? { ...r, look: undefined, ...patch } as typeof r : r));
+    return ensureForcedMessageStyle({ rules }).rules.find((r) => r.role === role)!;
+  };
+
+  it('moves untouched old defaults to the current look', () => {
+    for (const color of ['#a3a3a3', '#CCCCCC']) {
+      expect(saved({ color, fontStyle: 'italic' })).toMatchObject({ fontStyle: 'normal', color: NOW.action });
+    }
+    expect(saved({ color: '#cccccc', look: 2 })).toMatchObject({ fontStyle: 'normal', color: NOW.action });
+    expect(saved({ color: '#ffffff', look: 2 }, 'dialogue').color).toBe(NOW.dialogue);
+    expect(saved({ color: '#b8b8b8', look: 2 }, 'thought')).toMatchObject({ fontStyle: 'italic', color: NOW.thought });
+  });
+
+  it('keeps a look the user made', () => {
+    expect(saved({ color: '#ffcc00', fontStyle: 'italic' })).toMatchObject({ fontStyle: 'italic', color: '#ffcc00' });
+    expect(saved({ color: '#a3a3a3', fontWeight: 500 }).color).toBe('#a3a3a3');
+    expect(saved({ color: '#ffcc00', look: 2 }, 'dialogue').color).toBe('#ffcc00');
+  });
+
+  it('keeps a slant chosen at look 2 and still updates the color', () => {
+    expect(saved({ color: '#cccccc', fontStyle: 'italic', look: 2 })).toMatchObject({ fontStyle: 'italic', color: NOW.action });
+  });
+
+  it('never undoes an old color or italic chosen after the change', () => {
+    const look = defaultMessageStyle().rules[0].look;
+    expect(saved({ color: '#ffffff', look }, 'dialogue').color).toBe('#ffffff');
+    expect(saved({ color: '#cccccc', fontStyle: 'italic', look })).toMatchObject({ fontStyle: 'italic', color: '#cccccc' });
+  });
+});
+
+describe('stressed words', () => {
+  const parts = (text: string) => parseMessageStyles(text, defaultMessageStyle())
+    .map((s) => `${s.role}${s.stress ? '!' : ''}:${s.text}`);
+
+  it('shows a stressed word inside dialogue without its markers', () => {
+    expect(parts('"Get *in*." *My voice splits.*')).toEqual(['dialogue:Get ', 'dialogue!:in', 'dialogue:.', 'action: ', 'action:My voice splits.']);
+    expect(parts('"**No**, _you_ go."')).toEqual(['dialogue!:No', 'dialogue:, ', 'dialogue!:you', 'dialogue: go.']);
+  });
+
+  it('leaves sums, names and half-typed markers alone', () => {
+    for (const line of ['5 * 3 * 2', 'open my_old_file', 'Get *in']) expect(parts(`"${line}"`)).toEqual([`dialogue:${line}`]);
+  });
+});

@@ -47,6 +47,11 @@ In the app, add a model in **API**, start a scene with a character or group, the
 - **Direct the cast.** Speak as yourself, play a character, hand a turn to the narrator, or let the Director choose who should answer.
 - **Build an ensemble.** Group scenes give several characters room to act, disagree, and remember their own parts of the story.
 - **Keep continuity.** Character Brain tracks memory, relationships, beliefs, and learned skills. Timeline forks let you explore a different choice without losing the path you took.
+- **Take out your phone.** Open the phone from the conversation header to text the cast, send photos, and post on Gram. No image API is needed: describe a photo and the text model writes it out in full, and everyone reacts to what it shows. Each conversation has its own contacts and account. Replies arrive over time, and characters learn only about phone activity they could have seen. Phone settings control story awareness, proactive texts, and the camera.
+- **Ask Reverie Assistant.** The button in the top bar opens a helper that knows what you have open and can look through your other chats, characters, memories, lore and novels when a question needs it. It only reads. Threads are kept with the rest of your data.
+- **Tag a message to change part of it.** Press Tag on a recent message, or while editing one, and say what to change. Only that part is rewritten, and you can undo it.
+- **Meet people with a past.** Every card grows into a life, and that life decides how a shove, a kindness or a lie lands. Two characters with the same childhood can meet the same moment in opposite ways, and your story keeps changing them. See [The mind](MIND.md).
+- **Live in a world that moves without you.** Characters have wants, secrets, and days of their own. Minor people come and go, things you did come back later, and you can let hours or weeks pass. Set a destiny and the world leans toward it, while the characters stay free to refuse. See [The living world](WORLD.md).
 - **Bring your world.** Import character cards and lore, set scene guidance, and choose the writing model and presets that fit your story.
 
 The story world is useful on its own. It also gives a novel its particular voices, decisions, places, and unresolved threads.

@@ -1,5 +1,7 @@
 /** Direction popup — steer the next beat with intensity (charactus-style, Analogue chrome). */
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { useIsMobile } from '../lib/useMediaQuery';
 import type { DirectorState } from '@shared/types';
 import { GlobeLoader } from './GlobeLoader';
 
@@ -37,6 +39,7 @@ export function DirectionPopover({
   const [intensity, setIntensity] = useState<1 | 2 | 3 | 4 | 5>(initial?.intensity ?? 3);
   const [prefer, setPrefer] = useState<DirectorState['prefer']>(initialPrefer);
   const [busy, setBusy] = useState(false);
+  const isMobile = useIsMobile();
   const panelRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -66,10 +69,30 @@ export function DirectionPopover({
     };
   }, [open, onClose, anchorRef]);
 
+  // Hung from its button's right edge, it slides under the sidebar once a side
+  // panel narrows the chat. Push it back inside whatever clips it.
+  useLayoutEffect(() => {
+    if (!open) return;
+    const place = () => {
+      const panel = panelRef.current;
+      const chat = panel?.closest('.chat-column');
+      if (!panel || !chat) return;
+      panel.style.marginRight = '';
+      const short = chat.getBoundingClientRect().left + 12 - (panel.getBoundingClientRect().right - panel.offsetWidth);
+      if (short > 0) panel.style.marginRight = `${-short}px`;
+    };
+    place();
+    const chat = panelRef.current?.closest('.chat-column');
+    if (!chat) return;
+    const watch = new ResizeObserver(place);
+    watch.observe(chat);
+    return () => watch.disconnect();
+  }, [open]);
+
   if (!open) return null;
 
-  return (
-    <div className="direction-pop glass-float" ref={panelRef} role="dialog" aria-label="Story direction">
+  const panel = (
+    <div className={`direction-pop glass-float${isMobile ? ' is-sheet' : ''}`} ref={panelRef} role="dialog" aria-label="Story direction">
       <p className="field-label" style={{ marginBottom: 8 }}>Where should the story go?</p>
       <textarea
         className="textarea"
@@ -129,4 +152,5 @@ export function DirectionPopover({
       </div>
     </div>
   );
+  return isMobile ? createPortal(panel, document.body) : panel;
 }

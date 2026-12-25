@@ -25,6 +25,12 @@ export function parseModelJson(raw: string, label = 'Model'): any {
     }
   }
 
+  // One bracket too many or too few in an otherwise good answer.
+  const start = text.indexOf('{');
+  if (start >= 0) {
+    try { return JSON.parse(rebalance(repairJson(text.slice(start)))); } catch { /* report the first problem below */ }
+  }
+
   const preview = text.replace(/\s+/g, ' ').slice(0, 220);
   const detail = lastErr?.message ? ` (${lastErr.message})` : '';
   throw new Error(`${label} returned invalid JSON${detail}. Preview: ${preview}`);
@@ -58,7 +64,8 @@ function collectJsonCandidates(text: string): string[] {
   const arr = text.match(/\[[\s\S]*\]/);
   if (arr) push(arr[0]);
 
-  return out.map(normalizeQuotes);
+  // As written first: curly quotes inside a line of dialogue are content, not syntax.
+  return [...new Set([...out, ...out.map(normalizeQuotes)])];
 }
 
 /** Brace-matching object extractor (string-aware). Closes open braces if truncated. */
@@ -95,6 +102,36 @@ export function extractBalancedObject(s: string): string | null {
     return partial;
   }
   return null;
+}
+
+/** Drops closing brackets nothing opened, and adds the ones that are missing. */
+export function rebalance(s: string): string {
+  const open: string[] = [];
+  let out = '';
+  let inStr = false;
+  let esc = false;
+  for (const ch of s) {
+    if (inStr) {
+      if (esc) esc = false;
+      else if (ch === '\\') esc = true;
+      else if (ch === '"') inStr = false;
+    } else if (ch === '"') inStr = true;
+    else if (ch === '{') open.push('}');
+    else if (ch === '[') open.push(']');
+    else if (ch === '}' || ch === ']') {
+      if (open.at(-1) !== ch) {
+        // A list left open inside an object is closed here. A stray brace inside a list is dropped.
+        if (ch === '}' || open.at(-2) !== ch) continue;
+        out += open.pop();
+      }
+      open.pop();
+      out += ch;
+      if (!open.length) return out;
+      continue;
+    }
+    out += ch;
+  }
+  return out + (inStr ? '"' : '') + open.reverse().join('');
 }
 
 function normalizeQuotes(s: string): string {

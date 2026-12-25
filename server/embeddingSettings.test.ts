@@ -59,3 +59,14 @@ describe('embedding settings lifecycle', () => {
     expect(state.settings.embedding.model).toBe('test/b'); expect(state.settings.activePersonaId).toBe('synthetic-persona');
   });
 });
+
+describe('phone camera settings', () => {
+  const phone = { openaiModel: 'gpt-image-1-mini', openaiZdrConfirmed: false, openrouterModel: 'm', quality: 'low' };
+  it.each(['openai', 'openrouter', 'main', 'words'])('saves the %s camera', async (camera) => {
+    const result = await request('/settings', { phone: { ...phone, camera } }, 'put');
+    expect(result.status).toBe(200); expect(state.settings.phone.camera).toBe(camera);
+  });
+  it('rejects a camera it does not know', async () => {
+    expect((await request('/settings', { phone: { ...phone, camera: 'other' } }, 'put')).status).toBe(400);
+  });
+});

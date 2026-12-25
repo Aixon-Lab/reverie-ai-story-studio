@@ -1,4 +1,5 @@
 /** Typed API client + SSE generation stream. */
+import type { AssistantStep, AssistantThread, AssistantThreadInfo, AssistantTurn, AssistantView } from '@shared/assistant';
 import type {
   AppSettings, CharacterCard, CharacterPhoto, ChatMessage, ChatMeta, ContextPreset, Group, InstructPreset,
   Lorebook, Persona, Preset, PromptItem, QuickReplySet, ReasoningPreset, SyspromptPreset,
@@ -7,6 +8,9 @@ import type {
 import type { ChatSkillState, Skill } from '@shared/skills/types';
 import type { NovelProject, NovelPreview, NovelListItem } from '@shared/novel';
 import type { NovelDocNode } from '@shared/novelDoc';
+import type { PhoneView } from '@shared/phone';
+import type { Destiny, WorldMark, WorldTempo, WorldView } from '@shared/world/types';
+import type { SkipSpan } from '@shared/world/clock';
 import { drainSseFrames, parseSseFrame } from '@shared/engine/sse';
 
 export class ApiError extends Error {
@@ -51,6 +55,17 @@ async function http<T>(
     throw new ApiError(await readFetchError(res), res.status);
   }
   return res.json();
+}
+
+export type PhonePhoto =
+  | { kind: 'camera'; request: string; selfie?: boolean }
+  | { kind: 'upload'; dataUrl: string; alt?: string }
+  | { kind: 'gallery'; imageId: string }
+  | { kind: 'described'; text: string }
+  | { kind: 'video'; dataUrl: string; alt: string };
+
+function phoneBase(chatId: string): string {
+  return `/phone/${encodeURIComponent(chatId)}`;
 }
 
 /** A brain is addressed by the conversation it lives in plus the character. */
@@ -349,6 +364,57 @@ export const api = {
   generateImage: (body: { prompt?: string; aspect?: string; purpose?: string; characterId?: string; chatId?: string }) =>
     http<{ imageId: string | null; url: string | null; prompt: string; promptCard?: boolean }>('POST', '/images/generate', body),
 
+  // ---- In-story phone ----
+  /** The in-story phone (shared/phone.ts). Every call returns the phone as of now. */
+  /** The living world (server/routes/world.ts). `curtain` also returns what the player's character cannot know. */
+  mind: {
+    get: (chatId: string, characterId: string) => http<import('../shared/mind/compose').MindView>('GET', `/mind/${chatId}/${characterId}`),
+    form: (chatId: string, characterId: string) => http<import('../shared/mind/compose').MindView>('POST', `/mind/${chatId}/${characterId}/form`),
+  },
+  world: {
+    get: (chatId: string, curtain = false) => http<WorldView>('GET', `/world/${chatId}${curtain ? '?curtain=1' : ''}`),
+    start: (chatId: string) => http<WorldView>('POST', `/world/${chatId}/start`),
+    patch: (chatId: string, body: { enabled?: boolean; tempo?: WorldTempo }) => http<WorldView>('PATCH', `/world/${chatId}`, body),
+    reset: (chatId: string) => http<WorldView>('DELETE', `/world/${chatId}`),
+    next: (chatId: string) => http<{ cueId?: string; personId?: string; name?: string; leadToo?: boolean }>('GET', `/world/${chatId}/next`),
+    skip: (chatId: string, span: SkipSpan) => http<{ cueId: string | null; view: WorldView }>('POST', `/world/${chatId}/skip`, { span }),
+    addDestiny: (chatId: string, body: Pick<Destiny, 'text' | 'strength' | 'pace'>) => http<WorldView>('POST', `/world/${chatId}/destinies`, body),
+    patchDestiny: (chatId: string, id: string, body: Partial<Pick<Destiny, 'text' | 'strength' | 'pace' | 'status'>>) =>
+      http<WorldView>('PATCH', `/world/${chatId}/destinies/${id}`, body),
+    removeDestiny: (chatId: string, id: string) => http<WorldView>('DELETE', `/world/${chatId}/destinies/${id}`),
+    removePerson: (chatId: string, id: string) => http<WorldView>('DELETE', `/world/${chatId}/people/${id}`),
+    promote: (chatId: string, id: string) => http<{ card: CharacterCard }>('POST', `/world/${chatId}/people/${id}/promote`),
+  },
+  phone: {
+    get: (chatId: string) => http<PhoneView | null>('GET', phoneBase(chatId)),
+    init: (chatId: string, force = false) => http<PhoneView>('POST', `${phoneBase(chatId)}/init`, { force }),
+    reset: (chatId: string) => http<null>('DELETE', phoneBase(chatId)),
+    text: (chatId: string, body: { threadId?: string; to?: string[]; text?: string; photo?: PhonePhoto }) =>
+      http<PhoneView>('POST', `${phoneBase(chatId)}/text`, body),
+    post: (chatId: string, body: { caption?: string; photo: PhonePhoto; kind?: 'post' | 'story' | 'reel' }) =>
+      http<PhoneView>('POST', `${phoneBase(chatId)}/gram/post`, body),
+    /** A rough idea in, the whole photo in words out. */
+    describe: (chatId: string, request: string) => http<{ text: string }>('POST', `${phoneBase(chatId)}/describe`, { request }),
+    comment: (chatId: string, body: { postId: string; text: string; replyTo?: string }) =>
+      http<PhoneView>('POST', `${phoneBase(chatId)}/gram/comment`, body),
+    dm: (chatId: string, body: { personaId: string; text?: string; photo?: PhonePhoto }) =>
+      http<PhoneView>('POST', `${phoneBase(chatId)}/gram/dm`, body),
+    relation: (chatId: string, body: { personaId: string; iFollow?: boolean; followsMe?: boolean }) =>
+      http<PhoneView>('POST', `${phoneBase(chatId)}/gram/relation`, body),
+    account: (chatId: string, patch: { bio?: string; displayName?: string; handle?: string; private?: boolean }) =>
+      http<PhoneView>('PATCH', `${phoneBase(chatId)}/gram/account`, patch),
+    read: (chatId: string, body: { threadId?: string; notifications?: boolean }) =>
+      http<PhoneView>('POST', `${phoneBase(chatId)}/read`, body),
+    settings: (chatId: string, patch: { proactive?: boolean; tellStory?: boolean }) =>
+      http<PhoneView>('PATCH', `${phoneBase(chatId)}/settings`, patch),
+    pulse: (chatId: string) => http<{ texted?: string }>('POST', `${phoneBase(chatId)}/pulse`),
+    action: (chatId: string, body: { postId: string; action: 'like' | 'save' | 'delete'; value?: boolean }) =>
+      http<PhoneView>('POST', `${phoneBase(chatId)}/gram/action`, body),
+    share: (chatId: string, body: { postId: string; personaId: string }) => http<PhoneView>('POST', `${phoneBase(chatId)}/gram/share`, body),
+    block: (chatId: string, personaId: string, blocked: boolean) => http<PhoneView>('POST', `${phoneBase(chatId)}/gram/block`, { personaId, blocked }),
+    people: (chatId: string, list: 'followers' | 'following', offset = 0) =>
+      http<{ people: import('@shared/phone').GramPersona[]; next: number | null; total: number }>('GET', `${phoneBase(chatId)}/gram/people?list=${list}&offset=${offset}`),
+  },
   // ---- Character Brain (long-term memory, scoped to one conversation) ----
   brain: {
     list: () => http<BrainSummary[]>('GET', '/brains'),
@@ -960,6 +1026,8 @@ export function streamGenerate(
     draftLength?: number;
     /** Impersonate only: hold the text for review instead of posting it */
     draft?: boolean;
+    /** Narrator seat only: deliver a world cue, or let a walk-on answer. */
+    world?: WorldMark;
   },
   cb: StreamCallbacks,
 ): () => void {
@@ -1196,14 +1264,37 @@ export function streamSkillDraft(
   return () => controller.abort();
 }
 
-/** Platform desk assistant — same text connection as chat, never posts into the story. */
-export function streamAssistant(
-  body: {
-    question: string;
-    chatId?: string;
-    history?: { role: 'user' | 'assistant'; content: string }[];
+/** Reverie Assistant: threads kept on this machine, sealed with everything else. */
+export const assistantApi = {
+  threads: () => http<AssistantThreadInfo[]>('GET', '/assistant/threads'),
+  thread: (id: string) => http<AssistantThread>('GET', `/assistant/threads/${encodeURIComponent(id)}`),
+  rename: (id: string, title: string) => http<AssistantThread>('PATCH', `/assistant/threads/${encodeURIComponent(id)}`, { title }),
+  clear: (id: string) => http<AssistantThread>('PATCH', `/assistant/threads/${encodeURIComponent(id)}`, { clear: true }),
+  remove: (id: string) => http<{ ok: true }>('DELETE', `/assistant/threads/${encodeURIComponent(id)}`),
+  removeAll: () => http<{ ok: true }>('DELETE', '/assistant/threads'),
+  importOld: (threads: Record<string, { role: string; text: string }[]>) => http<{ ok: true }>('POST', '/assistant/threads/import', { threads }),
+  setEdit: (turnId: string, messageId: string, state: 'applied' | 'undone') =>
+    http<AssistantThread>('PATCH', `/assistant/threads/tags/turns/${encodeURIComponent(turnId)}`, { messageId, state }),
+  /** Change tagged messages. Cancelling the signal cancels the model call. */
+  tag: async (body: { chatId: string; question: string; where?: string; tagged: { messageId: string; name: string; text: string }[] }, signal: AbortSignal): Promise<{ turns: AssistantTurn[] }> => {
+    const res = await fetch('/api/assistant/tag', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal });
+    if (!res.ok) {
+      if (res.status === 423) notifyVaultLocked();
+      throw new Error(await readFetchError(res));
+    }
+    return res.json();
   },
+};
+
+/** Ask about anything. Same text connection as chat; never posts into the story. */
+export function streamAssistant(
+  body: { question: string; threadId?: string; view: AssistantView; retry?: boolean },
   cb: {
+    onThread: (id: string) => void;
+    /** Something was looked up. */
+    onStep: (step: AssistantStep) => void;
+    /** What was streamed so far led into a lookup and is not the answer. */
+    onReset: () => void;
     onDelta: (text: string) => void;
     onDone: (text: string) => void;
     onError: (message: string) => void;
@@ -1222,7 +1313,7 @@ export function streamAssistant(
   const settleError = (message: string) => {
     if (settled) return;
     settled = true;
-    cb.onError(message || 'The desk could not answer.');
+    cb.onError(message || 'The assistant could not answer.');
   };
   const settleDone = (text: string) => {
     if (settled) return;
@@ -1261,8 +1352,11 @@ export function streamAssistant(
           let data: any;
           try { data = JSON.parse(parsed.data); } catch { return; }
           if (parsed.event === 'delta' && data.text) cb.onDelta(data.text);
+          else if (parsed.event === 'thread') cb.onThread(data.id);
+          else if (parsed.event === 'step') cb.onStep(data);
+          else if (parsed.event === 'reset') cb.onReset();
           else if (parsed.event === 'done') settleDone(typeof data.text === 'string' ? data.text : '');
-          else if (parsed.event === 'error') settleError(data.message ?? 'The desk could not answer.');
+          else if (parsed.event === 'error') settleError(data.message ?? 'The assistant could not answer.');
         });
         if (settled) break;
       }
@@ -1276,17 +1370,17 @@ export function streamAssistant(
           try {
             const data = JSON.parse(parsed.data);
             if (parsed.event === 'done') settleDone(typeof data.text === 'string' ? data.text : '');
-            else if (parsed.event === 'error') settleError(data.message ?? 'The desk could not answer.');
+            else if (parsed.event === 'error') settleError(data.message ?? 'The assistant could not answer.');
           } catch { /* ignore trailing junk */ }
         }
       }
-      if (!settled) settleError('The desk closed before finishing. Try again.');
+      if (!settled) settleError('The answer was cut off. Try again.');
     } catch (err: any) {
       if (err?.name === 'AbortError' || controller.signal.aborted) {
         settleAbort();
         return;
       }
-      settleError(err?.message || 'The desk could not answer.');
+      settleError(err?.message || 'The assistant could not answer.');
     } finally {
       try { reader?.releaseLock(); } catch { /* ignore */ }
     }

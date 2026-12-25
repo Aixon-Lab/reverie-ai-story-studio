@@ -1,13 +1,22 @@
-/** Reverie desk — dockable edge-snapping orb + story-aware assistant popup. */
+/**
+ * Reverie Assistant: the button that can be pulled out of the top bar, and its
+ * one window. Conversations and tagged edits open in the same window, which
+ * starts by the button and can be dragged anywhere by its header.
+ */
 import {
   useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState,
 } from 'react';
 import { createPortal } from 'react-dom';
 import { useLocation } from 'react-router-dom';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
-import { Send, Square } from 'lucide-react';
-import { IconAi, IconClose } from './Icons';
-import { streamAssistant } from '../api';
+import { TAG_THREAD } from '@shared/assistant';
+import { IconAi } from './Icons';
+import { useApp } from '../store';
+import { useTags } from '../lib/tags';
+import { AssistantPanel } from './assistant/AssistantPanel';
+import { describeView } from './assistant/screen';
+import { useAssistant } from './assistant/useAssistant';
+import './assistant/assistant.css';
 import {
   clampDrag,
   dockedOrigin,
@@ -20,48 +29,21 @@ import {
   snapFromPoint,
   type SnapEdge,
 } from '../lib/assistantSnap';
-import {
-  loadDesk, saveDesk, threadKey, type DeskChrome, type DeskMessage,
-} from '../lib/assistantPersist';
+import { loadChrome, saveChrome, type AssistantChrome } from '../lib/assistantPersist';
 import { useIsMobile } from '../lib/useMediaQuery';
 
-const POP_W = 360;
-const POP_H = 468;
+const POP_W = 384;
+const POP_H = 580;
+const BIG_W = 1040;
+const BIG_H = 820;
 const SPRING = { type: 'spring' as const, stiffness: 420, damping: 32, mass: 0.7 };
-
-const SUGGEST_CHAT = [
-  'What is going on?',
-  'What am I wearing?',
-  'Recap the last scene.',
-];
-const SUGGEST_IDLE = [
-  'Who am I playing as?',
-  'What can you see from the desk?',
-];
-
-function newId() {
-  return typeof crypto !== 'undefined' && crypto.randomUUID
-    ? crypto.randomUUID()
-    : `m-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-}
-
-function chatIdFromPath(pathname: string): string | undefined {
-  if (!pathname.startsWith('/chat/')) return undefined;
-  try {
-    return decodeURIComponent(pathname.slice(6).split('/')[0] || '') || undefined;
-  } catch {
-    return pathname.slice(6).split('/')[0] || undefined;
-  }
-}
 
 export function ReverieOrb() {
   const location = useLocation();
-  const chatId = chatIdFromPath(location.pathname);
   const reduced = useReducedMotion();
   const isMobile = useIsMobile();
 
-  const [chrome, setChrome] = useState<DeskChrome>(() => loadDesk().chrome);
-  const [threads, setThreads] = useState<Record<string, DeskMessage[]>>(() => loadDesk().threads);
+  const [chrome, setChrome] = useState<AssistantChrome>(loadChrome);
   const [open, setOpen] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [dragPos, setDragPos] = useState<{ x: number; y: number } | null>(null);
@@ -69,10 +51,11 @@ export function ReverieOrb() {
   const [dockRect, setDockRect] = useState<DOMRect | null>(null);
   const [vw, setVw] = useState(() => window.innerWidth);
   const [vh, setVh] = useState(() => window.innerHeight);
-  const [input, setInput] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [stream, setStream] = useState('');
-  const [err, setErr] = useState<string | null>(null);
+  /** Where the window is while it is being dragged. */
+  const [moving, setMoving] = useState<{ x: number; y: number } | null>(null);
+  const [bigAt, setBigAt] = useState<{ x: number; y: number } | null>(null);
+  const assistant = useAssistant(open);
+  const { busy, stop, go } = assistant;
 
   const drag = useRef<{
     pointerId: number;
@@ -82,14 +65,8 @@ export function ReverieOrb() {
     sy: number;
     moved: boolean;
   } | null>(null);
-  const stopRef = useRef<(() => void) | null>(null);
-  const listRef = useRef<HTMLDivElement>(null);
-  const inputRef = useRef<HTMLTextAreaElement>(null);
   const orbRef = useRef<HTMLButtonElement>(null);
-  const popRef = useRef<HTMLDivElement>(null);
 
-  const key = threadKey(chatId);
-  const messages = threads[key] ?? [];
   const size = chrome.docked && !dragging ? ORB_DOCKED : ORB_FLOAT;
 
   const measureDock = useCallback(() => {
@@ -134,9 +111,7 @@ export function ReverieOrb() {
     setChrome((c) => ({ ...c, docked: true }));
   }, [isMobile, chrome.docked]);
 
-  useEffect(() => {
-    saveDesk({ chrome, threads });
-  }, [chrome, threads]);
+  useEffect(() => { saveChrome(chrome); }, [chrome]);
 
   useEffect(() => {
     const el = document.getElementById('reverie-dock');
@@ -166,51 +141,43 @@ export function ReverieOrb() {
       orbX: pos.x,
       orbY: pos.y,
       orbSize: size,
-      popW: POP_W,
+      popW: Math.min(POP_W, vw - 16),
       popH: Math.min(POP_H, vh - 24),
       vw,
       vh,
     });
   }, [chrome.docked, chrome.edge, pos.x, pos.y, size, vw, vh]);
 
+  // Tagging a message opens the same window on the tag thread.
+  const asked = useTags((t) => t.asked);
+  const answered = useRef(asked);
   useEffect(() => {
-    if (!open) return;
-    const node = listRef.current;
-    if (node) node.scrollTop = node.scrollHeight;
-  }, [open, messages, stream, err]);
+    if (asked === answered.current) return;
+    answered.current = asked;
+    setOpen(true);
+    if (assistant.current !== TAG_THREAD) void go(TAG_THREAD);
+  }, [asked, assistant.current, go]);
+  const big = open && chrome.expanded;
 
-  useEffect(() => {
-    if (!open) return;
-    const t = window.setTimeout(() => inputRef.current?.focus(), 180);
-    return () => window.clearTimeout(t);
-  }, [open]);
-
+  // It floats over the story and is worked with alongside it (tag, edit, save),
+  // so a click elsewhere leaves it open. Esc, the X and the button close it.
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
       if (busy) {
-        stopRef.current?.();
+        stop();
         return;
       }
       setOpen(false);
     };
-    const onDown = (e: MouseEvent) => {
-      const t = e.target as Node;
-      if (orbRef.current?.contains(t)) return;
-      if (popRef.current?.contains(t)) return;
-      setOpen(false);
-    };
     window.addEventListener('keydown', onKey);
-    document.addEventListener('mousedown', onDown);
-    return () => {
-      window.removeEventListener('keydown', onKey);
-      document.removeEventListener('mousedown', onDown);
-    };
-  }, [open, busy]);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, busy, stop]);
 
   const undockTo = useCallback((edge: SnapEdge, t: number) => {
-    setChrome({ docked: false, edge, t });
+    // The window comes along with the button.
+    setChrome((c) => ({ ...c, docked: false, edge, t, at: null }));
   }, []);
 
   const finishDrag = useCallback((clientX: number, clientY: number) => {
@@ -228,7 +195,7 @@ export function ReverieOrb() {
     const cy = finalPos.y + ORB_FLOAT / 2;
     const currentDock = measureDock();
     if (session.moved && currentDock && hitDock(cx, cy, currentDock)) {
-      setChrome((c) => ({ ...c, docked: true }));
+      setChrome((c) => ({ ...c, docked: true, at: null }));
       setOpen(false);
       return;
     }
@@ -263,7 +230,6 @@ export function ReverieOrb() {
     const dy = e.clientY - session.oy;
     if (!session.moved && Math.hypot(dx, dy) < DRAG_THRESHOLD) return;
     session.moved = true;
-    if (open) setOpen(false);
     setDragging(true);
     const next = clampDrag(session.sx + dx, session.sy + dy, vw, vh, ORB_FLOAT);
     setDragPos(next);
@@ -285,79 +251,44 @@ export function ReverieOrb() {
     setOverDock(false);
   };
 
-  const stop = useCallback(() => {
-    stopRef.current?.();
-    stopRef.current = null;
-  }, []);
+  const chats = useApp((st) => st.chats);
+  const characters = useApp((st) => st.characters);
+  const drawer = useApp((st) => st.openDrawer);
+  const view = describeView(location.pathname, { chats, characters }, drawer);
 
-  const send = useCallback((text: string) => {
-    const q = text.trim();
-    if (!q || busy) return;
-    setInput('');
-    setErr(null);
-    setStream('');
-    const userMsg: DeskMessage = { id: newId(), role: 'user', text: q };
-    const prior = (threads[key] ?? []).map((m) => ({
-      role: m.role,
-      content: m.text,
-    }));
-    setThreads((t) => ({ ...t, [key]: [...(t[key] ?? []), userMsg] }));
-    setBusy(true);
-    setOpen(true);
+  const winW = big ? (isMobile ? vw - 12 : Math.min(BIG_W, vw - 32)) : Math.min(POP_W, vw - 16);
+  const winH = big ? (isMobile ? vh - 12 : Math.min(BIG_H, vh - 32)) : Math.min(POP_H, vh - 24);
+  const keep = (p: { x: number; y: number }) => ({ x: Math.max(6, Math.min(vw - winW - 6, p.x)), y: Math.max(6, Math.min(vh - winH - 6, p.y)) });
+  /** Where the user put the window. Until they move it, it sits by the button, or in the middle when large. */
+  const winAt = moving ?? (big ? bigAt : chrome.at);
+  const winPos = keep(winAt ?? (big ? { x: (vw - winW) / 2, y: (vh - winH) / 2 } : { x: popPlace.left, y: popPlace.top }));
+  const place = { left: winPos.x, top: winPos.y, width: winW, height: winH };
 
-    let acc = '';
-    const abort = streamAssistant(
-      { question: q, chatId, history: prior },
-      {
-        onDelta: (d) => {
-          acc += d;
-          setStream(acc);
-        },
-        onDone: (full) => {
-          const textOut = (full || acc).trim();
-          setStream('');
-          setBusy(false);
-          stopRef.current = null;
-          if (textOut) {
-            setThreads((t) => ({
-              ...t,
-              [key]: [...(t[key] ?? []), { id: newId(), role: 'assistant', text: textOut }],
-            }));
-          }
-        },
-        onError: (message) => {
-          setBusy(false);
-          stopRef.current = null;
-          if (acc.trim()) {
-            setThreads((t) => ({
-              ...t,
-              [key]: [...(t[key] ?? []), { id: newId(), role: 'assistant', text: acc.trim() }],
-            }));
-            setStream('');
-          }
-          setErr(message);
-        },
-        onAbort: () => {
-          setBusy(false);
-          stopRef.current = null;
-          if (acc.trim()) {
-            setThreads((t) => ({
-              ...t,
-              [key]: [...(t[key] ?? []), { id: newId(), role: 'assistant', text: acc.trim() }],
-            }));
-          }
-          setStream('');
-        },
-      },
-    );
-    stopRef.current = abort;
-  }, [busy, chatId, key, threads]);
-
-  useEffect(() => () => stopRef.current?.(), []);
+  /** The window moves by its header. */
+  const onHeadDown = (e: React.PointerEvent<HTMLElement>) => {
+    if (e.button !== 0 || (e.target as Element).closest('button, input')) return;
+    const head = e.currentTarget; const id = e.pointerId;
+    const start = { x: e.clientX, y: e.clientY };
+    let to: { x: number; y: number } | null = null;
+    head.setPointerCapture(id);
+    const move = (m: PointerEvent) => {
+      if (m.pointerId !== id) return;
+      if (!to && Math.hypot(m.clientX - start.x, m.clientY - start.y) < 4) return;
+      to = keep({ x: winPos.x + m.clientX - start.x, y: winPos.y + m.clientY - start.y });
+      setMoving(to);
+    };
+    const end = (u: PointerEvent) => {
+      if (u.pointerId !== id) return;
+      head.removeEventListener('pointermove', move); head.removeEventListener('lostpointercapture', end);
+      setMoving(null);
+      if (!to) return;
+      if (big) setBigAt(to); else setChrome((c) => ({ ...c, at: to }));
+    };
+    head.addEventListener('pointermove', move); head.addEventListener('lostpointercapture', end);
+    e.preventDefault();
+  };
 
   const instant = dragging || reduced;
-  const suggestions = chatId ? SUGGEST_CHAT : SUGGEST_IDLE;
-  const empty = messages.length === 0 && !stream && !busy;
 
   const orb = (
     <>
@@ -377,8 +308,8 @@ export function ReverieOrb() {
         ref={orbRef}
         type="button"
         className={`reverie-orb${chrome.docked && !dragging ? ' is-docked' : ''}${open ? ' is-open' : ''}${busy ? ' is-live' : ''}${dragging ? ' is-dragging' : ''}`}
-        aria-label={chrome.docked ? 'Ask Reverie' : 'Reverie desk'}
-        title={chrome.docked ? 'Ask Reverie' : 'Reverie — drag to an edge, drop on the dock to put away'}
+        aria-label={chrome.docked ? 'Ask Reverie' : 'Reverie Assistant'}
+        title={chrome.docked ? 'Ask Reverie' : 'Reverie Assistant. Drag to an edge, or drop on the dock to put away'}
         aria-expanded={open}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
@@ -405,110 +336,31 @@ export function ReverieOrb() {
 
   const popup = (
     <AnimatePresence>
-      {open && !dragging && (
+      {open && (
         <motion.div
-          ref={popRef}
-          className="reverie-desk glass-float"
+          className={`reverie-desk glass-float${big ? ' is-big' : ''}${big && !isMobile && winW > 720 ? ' is-wide' : ''}`}
           role="dialog"
-          aria-label="Reverie desk"
+          aria-label="Reverie Assistant"
           style={{
-            left: popPlace.left,
-            top: popPlace.top,
-            width: POP_W,
-            maxHeight: Math.min(POP_H, vh - 24),
-            transformOrigin: `${popPlace.originX} ${popPlace.originY}`,
+            ...place,
+            // Hidden rather than closed while the button is dragged, so nothing typed is lost.
+            visibility: dragging ? 'hidden' : undefined,
+            transformOrigin: big || winAt ? '50% 50%' : `${popPlace.originX} ${popPlace.originY}`,
           }}
           initial={reduced ? { opacity: 0 } : { opacity: 0, scale: 0.92, y: 8 }}
           animate={{ opacity: 1, scale: 1, y: 0 }}
           exit={reduced ? { opacity: 0 } : { opacity: 0, scale: 0.96, y: 6 }}
           transition={reduced ? { duration: 0.12 } : { duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
         >
-          <header className="reverie-desk-head">
-            <span className="reverie-desk-mark"><IconAi size={16} /></span>
-            <span className="reverie-desk-titles">
-              <span className="reverie-desk-kicker">Desk</span>
-              <span className="reverie-desk-name">Reverie</span>
-            </span>
-            <button
-              type="button"
-              className="icon-btn reverie-desk-close"
-              aria-label="Close"
-              onClick={() => setOpen(false)}
-            >
-              <IconClose size={16} />
-            </button>
-          </header>
-
-          <div className="reverie-desk-log" ref={listRef}>
-            {empty && (
-              <div className="reverie-desk-empty">
-                <p>Ask anything about the story on the desk — notes, the chat, memory, lore.</p>
-                <div className="reverie-desk-chips">
-                  {suggestions.map((s) => (
-                    <button key={s} type="button" className="reverie-chip" onClick={() => send(s)}>
-                      {s}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
-            {messages.map((m) => (
-              <div key={m.id} className={`reverie-msg reverie-msg-${m.role}`}>
-                {m.role === 'assistant' && <span className="reverie-msg-mark"><IconAi size={12} /></span>}
-                <div className="reverie-msg-body">{m.text}</div>
-              </div>
-            ))}
-            {busy && (
-              <div className="reverie-msg reverie-msg-assistant">
-                <span className="reverie-msg-mark"><IconAi size={12} /></span>
-                <div className="reverie-msg-body">
-                  {stream || <span className="reverie-caret">Listening to the desk…</span>}
-                  {stream && <span className="reverie-caret-blink" />}
-                </div>
-              </div>
-            )}
-            {err && !busy && (
-              <div className="reverie-msg reverie-msg-error">{err}</div>
-            )}
-          </div>
-
-          <form
-            className="reverie-desk-composer"
-            onSubmit={(e) => {
-              e.preventDefault();
-              send(input);
-            }}
-          >
-            <textarea
-              ref={inputRef}
-              className="reverie-desk-input"
-              rows={1}
-              value={input}
-              placeholder={chatId ? 'Ask about the scene…' : 'Ask Reverie…'}
-              onChange={(e) => setInput(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.shiftKey) {
-                  e.preventDefault();
-                  send(input);
-                }
-              }}
-              disabled={busy}
-            />
-            {busy ? (
-              <button type="button" className="reverie-send is-stop" onClick={stop} aria-label="Stop">
-                <Square size={12} fill="currentColor" />
-              </button>
-            ) : (
-              <button
-                type="submit"
-                className="reverie-send"
-                disabled={!input.trim()}
-                aria-label="Send"
-              >
-                <Send size={14} />
-              </button>
-            )}
-          </form>
+          <AssistantPanel
+            a={assistant}
+            view={view}
+            wide={big && !isMobile && winW > 720}
+            big={big}
+            onBig={() => { setBigAt(null); setChrome((c) => ({ ...c, expanded: !big })); }}
+            onClose={() => setOpen(false)}
+            onHeadDown={onHeadDown}
+          />
         </motion.div>
       )}
     </AnimatePresence>

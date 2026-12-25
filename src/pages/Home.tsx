@@ -129,7 +129,7 @@ export function Home() {
       )}
 
       <div style={{ maxWidth: 1128, margin: '0 auto' }}>
-        <div style={{ display: 'flex', alignItems: 'flex-end', justifyContent: 'space-between', marginBottom: 26, gap: 18, flexWrap: 'wrap' }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 26, gap: 18, flexWrap: 'wrap' }}>
           <div>
             <h1 className="t-display-xl">Your World</h1>
             <p className="t-caption" style={{ marginTop: 6 }}>
@@ -150,9 +150,6 @@ export function Home() {
               <>
                 <button className="btn btn-ghost" onClick={() => { setSelecting(false); setSelected([]); }}>
                   Cancel
-                </button>
-                <button className="btn btn-primary" disabled={selected.length < 2} onClick={() => void createGroup()}>
-                  Form Group ({selected.length})
                 </button>
               </>
             ) : (
@@ -196,7 +193,7 @@ export function Home() {
                 addLabel="Add character to group"
               />
             </div>
-            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 6 }}>
+            <div className="group-builder-go">
               <span className="t-caption">
                 {selected.length < 2
                   ? `Need ${2 - selected.length} more`

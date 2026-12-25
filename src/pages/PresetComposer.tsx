@@ -103,15 +103,15 @@ export function PresetComposer() {
   return (
     <div className="page-scroll preset-page">
       <div className="preset-page-inner">
-        <div style={{ display: 'flex', alignItems: 'center', gap: 14, marginBottom: 22, flexWrap: 'wrap' }}>
+        <header className="preset-head">
           <h1 className="t-display-md">Presets</h1>
-          <select className="input" style={{ width: 220 }} value={settings.activePresetId}
+          <label className="field-label">Active preset<select className="input" value={settings.activePresetId}
             onChange={(e) => setActivePresetId(e.target.value)}>
             {presets.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-          </select>
-          <input className="input" style={{ width: 200 }} value={preset.name}
-            onChange={(e) => patch({ name: e.target.value })} onBlur={commitNow} title="Preset name" />
-          <span style={{ flex: 1 }} />
+          </select></label>
+          <label className="field-label">Name<input className="input" value={preset.name}
+            onChange={(e) => patch({ name: e.target.value })} onBlur={commitNow} /></label>
+          <div className="preset-head-actions">
           <span className="t-caption" style={{ color: 'var(--accent)' }}>{status}</span>
           <label className="btn btn-secondary btn-sm" style={{ cursor: 'pointer' }}>
             Import
@@ -136,14 +136,17 @@ export function PresetComposer() {
           >
             Delete
           </button>
-        </div>
+          </div>
+        </header>
 
         <div className="preset-layout">
           {/* Prompt order */}
           <section className="panel">
-            <div style={{ display: 'flex', alignItems: 'baseline', gap: 12, marginBottom: 6 }}>
-              <h2 className="t-heading">Prompt Order</h2>
-              <span className="t-caption">Drag to reorder · click a name to edit · JSON import/export</span>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 10 }}>
+              <div>
+                <h2 className="t-heading">Prompt Order</h2>
+                <p className="t-caption" style={{ marginTop: 3 }}>Drag to reorder, click a name to edit</p>
+              </div>
               <span style={{ flex: 1 }} />
               <button className="btn btn-secondary btn-sm" onClick={addPrompt}>+ Add Prompt</button>
             </div>
@@ -154,7 +157,7 @@ export function PresetComposer() {
                   onDragEnd={() => commitNow()}
                   style={{
                     display: 'flex', alignItems: 'center', gap: 10, padding: '9px 10px',
-                    borderBottom: '1px solid var(--hairline)', background: 'var(--canvas)',
+                    borderBottom: '1px solid var(--hairline)', background: 'var(--surface-0)',
                     opacity: order.enabled ? 1 : 0.45, cursor: 'grab',
                   }}>
                   <span className="t-caption" style={{ cursor: 'grab', userSelect: 'none' }}>⋮⋮</span>

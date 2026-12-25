@@ -1,4 +1,4 @@
-.novel-page{height:100%;overflow-y:auto;overscroll-behavior:contain;background:var(--canvas);color:var(--ink);padding:0 clamp(18px,4vw,60px) 70px;scrollbar-color:var(--hairline-strong) transparent}
+.novel-page{height:100%;overflow-y:auto;overscroll-behavior:contain;background:var(--canvas);color:var(--ink);padding:0 clamp(18px,4vw,60px) 70px}
 .novel-page button,.novel-page input,.novel-page select,.novel-page textarea{font-family:var(--font)}
 .novel-overline,.novel-eyebrow{font-size:11px;letter-spacing:.08em;font-weight:500;color:var(--ink-faint);text-transform:uppercase}
 .novel-eyebrow{color:var(--accent);display:flex;align-items:center;gap:11px}
@@ -58,7 +58,7 @@
 .novel-modal-close:disabled{opacity:.45;cursor:default}
 .novel-modal-header h2{font-family:var(--font);font-weight:500;font-size:clamp(30px,3vw,40px);margin:22px 0 7px;letter-spacing:-.04em;line-height:1.06}
 .novel-modal-header p{color:var(--ink-muted);font-size:13px;line-height:1.55;max-width:640px}
-.novel-modal-body{min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:0 clamp(22px,4vw,42px) 20px;scrollbar-color:#555b4a transparent;scrollbar-width:thin}
+.novel-modal-body{min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:0 clamp(22px,4vw,42px) 20px}
 .novel-create-section{padding:25px 0 28px;border-bottom:1px solid var(--hairline)}
 .novel-create-section:last-child{border-bottom:0;padding-bottom:16px}
 .novel-create-section-head{display:flex;justify-content:space-between;align-items:center;gap:18px;margin-bottom:18px}
@@ -253,3 +253,7 @@
 }
 .novel-page :is(button,summary):focus-visible{outline:2px solid var(--accent);outline-offset:3px}
 .novel-page :is(input,textarea,select):focus-visible{border-bottom-color:var(--accent)}
+@media(max-width:650px){.novel-tabs{gap:0;justify-content:space-between}.novel-tabs button span{display:none}}
+.novel-writing-layout>.novel-spine:has(+ .novel-editor-zone>.novel-empty){align-self:stretch;max-height:none;margin-bottom:80px}
+.novel-editor-zone:has(>.novel-empty){display:grid}
+.novel-outline-list:has(>.novel-empty){align-self:stretch;display:grid}

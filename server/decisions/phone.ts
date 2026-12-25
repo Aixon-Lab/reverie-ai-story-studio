@@ -71,7 +71,7 @@ export async function decidePostReactions(settings: AppSettings, input: {
   const result = await decide(settings, {
     state: {
       poster: input.ownerName, account: input.isPrivate ? 'private' : 'public',
-      post: { photo: input.photo.slice(0, 600), caption: input.caption.slice(0, 400) },
+      post: { photo: input.photo.slice(0, 1800), caption: input.caption.slice(0, 400) },
       people: input.cast.slice(0, 12).map((c, i) => ({ option: `cast_${i}`, name: c.name, who: c.essence.slice(0, 320), feelsAboutPoster: c.feeling })),
       scene: input.scene.slice(-3500),
     },

@@ -134,6 +134,29 @@ describe('local hybrid archive lifecycle', () => {
     expect([...f.files.keys()]).toHaveLength(0);
   });
 
+  it('keeps decrypted shards only while they are current, and none after a lock or a delete', async () => {
+    const f = fixture(); const engine = f.create();
+    const held = () => (engine as any).ready.size as number;
+    const passages = indexContinuity([message('m', 'The key is beneath the flowerpot.')]);
+    const reads = vi.spyOn(f.store, 'read');
+    await engine.retrieve('one', passages, ['unlock']); await engine.pump();
+    expect((await engine.retrieve('one', passages, ['unlock'])).passages[0].retrievalScore).toBeGreaterThan(0);
+    expect(held()).toBe(1);
+    reads.mockClear();
+    expect((await engine.retrieve('one', passages, ['unlock'])).passages[0].retrievalScore).toBeGreaterThan(0);
+    expect(reads).not.toHaveBeenCalled(); // Warm: nothing read or decrypted again.
+    const edited = await engine.retrieve('one', indexContinuity([message('m', 'The ferry takes copper.')]), ['unlock']);
+    expect(edited.passages.some(p => p.retrievalScore)).toBe(false);
+    await engine.forget('one');
+    expect(held()).toBe(0);
+    await engine.retrieve('one', passages, ['unlock']); await engine.pump(); await engine.retrieve('one', passages, ['unlock']);
+    expect(held()).toBe(1);
+    f.lock(); engine.clear();
+    expect(held()).toBe(0);
+    await engine.retrieve('one', passages, ['unlock']);
+    expect(held()).toBe(0);
+  });
+
   it('drops a corrupt shard and schedules rebuilding instead of injecting it', async () => {
     const f = fixture(); const engine = f.create();
     const p = indexContinuity([message('m', 'The key is beneath the flowerpot.')]);

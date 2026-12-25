@@ -74,7 +74,7 @@ export function normalize(vector: ArrayLike<number>, dimensions = DIMENSIONS): n
   return result.map(n => n / norm);
 }
 
-export function dot(a: number[], b: number[]): number {
+export function dot(a: ArrayLike<number>, b: ArrayLike<number>): number {
   if (a.length !== b.length) return -1;
   let value = 0;
   for (let i = 0; i < a.length; i++) value += a[i] * b[i];

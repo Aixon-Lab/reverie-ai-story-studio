@@ -330,15 +330,19 @@ export function EmotionArc({ nodes, chapters, onSelect }: {
             )}
           </g>
         ))}
-        {bounds.map(({ c, i }, k) => (
+        {bounds.map(({ c, i }, k) => {
+          const title = c.title.length > 22 ? `${c.title.slice(0, 21)}…` : c.title;
+          const room = (k === bounds.length - 1 ? width : x(bounds[k + 1].i)) - x(i);
+          return (
           <g key={c.id}>
             <line className="viz-grid" x1={x(i)} x2={x(i)} y1={pad.t - 6} y2={pad.t + h} />
             {/* Label only when there is room, so neighbouring titles never collide. */}
-            {(k === bounds.length - 1 ? width - x(i) : x(bounds[k + 1].i) - x(i)) > 90 && (
-              <text className="viz-tick" x={x(i) + 4} y={pad.t - 9}>{c.title.length > 22 ? `${c.title.slice(0, 21)}…` : c.title}</text>
+            {room > title.length * 5.8 + 12 && (
+              <text className="viz-tick" x={x(i) + 4} y={pad.t - 9}>{title}</text>
             )}
           </g>
-        ))}
+          );
+        })}
         <path className="viz-arc-line" d={line} />
         {series.map((n, i) => (
           <circle key={n.id} className="viz-arc-dot" cx={x(i)} cy={y(n.valence)}

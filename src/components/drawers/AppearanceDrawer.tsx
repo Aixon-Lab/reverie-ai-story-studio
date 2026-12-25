@@ -1,16 +1,17 @@
-/** Appearance — fine-tune chat area look (background color, etc.). */
+/** Appearance — how the chat reads: story typeface, size, colors and background. */
 import { useEffect, useMemo, useState } from 'react';
 import { useApp } from '../../store';
 import { DrawerHeader } from './DrawerHost';
+import { ReadingSection } from './ReadingSection';
 import { Paintbrush, RotateCcw } from 'lucide-react';
 
-const DEFAULT_CHAT_BG = '#000000';
+const DEFAULT_CHAT_BG = '#121212';
 
-/** Curated dark presets that stay readable with white message text. */
+/** Curated dark presets that stay readable with story text. */
 const PRESETS: { label: string; color: string }[] = [
+  { label: 'Grey (default)', color: DEFAULT_CHAT_BG },
   { label: 'Black', color: '#000000' },
   { label: 'Charcoal', color: '#0a0a0a' },
-  { label: 'Ink', color: '#111111' },
   { label: 'Slate', color: '#12151a' },
   { label: 'Navy', color: '#0b1220' },
   { label: 'Forest', color: '#0c1410' },
@@ -67,7 +68,7 @@ export function AppearanceDrawer({ onClose }: { onClose: () => void }) {
     setSaving(true);
     setStatus('');
     try {
-      // Empty string or pure black default both store as '' so theme CSS can fall back cleanly
+      // Empty string and the default color both store as '' so theme CSS can fall back cleanly
       const chatBackground = !normalized || normalized === DEFAULT_CHAT_BG ? '' : normalized;
       await saveSettings({
         appearance: {
@@ -91,30 +92,12 @@ export function AppearanceDrawer({ onClose }: { onClose: () => void }) {
     <>
       <DrawerHeader title="Appearance" onClose={onClose} />
       <div className="drawer-body">
-        <p className="t-caption" style={{ marginBottom: 16 }}>
-          Fine-tune the chat messages background. Pick a preset, use the color picker, or type any hex.
-        </p>
+        <ReadingSection background={effective} />
 
         <section className="appearance-section">
           <div className="appearance-section-head">
             <Paintbrush size={15} strokeWidth={1.8} />
             <h3 className="t-section" style={{ margin: 0 }}>Chat background</h3>
-          </div>
-
-          <div
-            className="appearance-preview"
-            style={{ background: effective }}
-            aria-hidden
-          >
-            <div className="appearance-preview-card">
-              <span className="t-caption" style={{ color: 'var(--ink-muted)' }}>Sample message</span>
-              <p className="t-body-lg" style={{ marginTop: 6, color: '#fff', fontSize: 14 }}>
-                &quot;The room settles into this color.&quot;
-              </p>
-              <p className="t-caption" style={{ marginTop: 8, fontStyle: 'italic', color: '#a3a3a3' }}>
-                *preview of your chat area*
-              </p>
-            </div>
           </div>
 
           <div className="appearance-controls">
@@ -138,7 +121,7 @@ export function AppearanceDrawer({ onClose }: { onClose: () => void }) {
                 value={hexDraft}
                 spellCheck={false}
                 disabled={saving}
-                placeholder="#000000"
+                placeholder={DEFAULT_CHAT_BG}
                 aria-label="Chat background hex"
                 onChange={(e) => setHexDraft(e.target.value)}
                 onBlur={() => {
@@ -161,7 +144,7 @@ export function AppearanceDrawer({ onClose }: { onClose: () => void }) {
                 type="button"
                 className="btn btn-secondary btn-sm"
                 disabled={saving || isDefault}
-                title="Reset to default black"
+                title="Reset to the default grey"
                 onClick={() => void commit('')}
               >
                 <RotateCcw size={14} />

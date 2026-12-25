@@ -1,4 +1,4 @@
-/** Geometry for the Reverie desk orb — edge snap, no center rest, no top edge. */
+/** Geometry for the Reverie Assistant button — edge snap, no center rest, no top edge. */
 
 export const ORB_FLOAT = 44;
 export const ORB_DOCKED = 34;

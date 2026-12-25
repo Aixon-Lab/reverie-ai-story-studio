@@ -13,18 +13,18 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import {
-  Activity, Brain, Gauge, MessageSquare, RefreshCw, TriangleAlert, VolumeX,
+  Activity, Brain, ChevronLeft, MessageSquare, RefreshCw, TriangleAlert, VolumeX,
 } from 'lucide-react';
 import {
   api, type BrainConfigFields, type BrainJob, type ChatMindMember, type ChatMindOverview,
 } from '../api';
 import { Avatar } from '../components/Avatar';
+import { useMergedSave } from '../lib/useMergedSave';
 import { BrainJobProgress } from '../components/BrainJobProgress';
 import { GlobeLoader } from '../components/GlobeLoader';
+import { PaceControl, SettingRow, ShareControl, ToggleRow } from '../components/mind/SettingRow';
 
 const MAX_SHARE = 1 / 3;
-
-const CADENCE = [1, 2, 4, 6, 10, 20];
 
 export function ChatMindPage() {
   const { chatId } = useParams<{ chatId: string }>();
@@ -89,28 +89,35 @@ export function ChatMindPage() {
     return () => { cancelled = true; clearInterval(t); };
   }, [job, load]);
 
-  async function patchAll(patch: Partial<BrainConfigFields>) {
-    if (!chatId || !data) return;
+  function patchAll(patch: Partial<BrainConfigFields>) {
     // Optimistic: the dials must not lag a round trip.
-    setData({
-      ...data,
-      chatConfig: { ...data.chatConfig, ...patch },
-      shared: { ...data.shared, ...patch },
-      resolved: { ...data.resolved, ...patch },
-      members: data.members.map((m) => (m.config ? { ...m, config: { ...m.config, ...patch } } : m)),
-    });
+    setData((d) => d && ({
+      ...d,
+      chatConfig: { ...d.chatConfig, ...patch },
+      shared: { ...d.shared, ...patch },
+      resolved: { ...d.resolved, ...patch },
+      members: d.members.map((m) => ({
+        ...m,
+        cadence: patch.updateEveryMessages ?? m.cadence,
+        config: m.config && { ...m.config, ...patch },
+      })),
+    }));
+    savePatch(patch);
+  }
+
+  const savePatch = useMergedSave<Partial<BrainConfigFields>>(async (patch) => {
+    if (!chatId) return;
     try {
       const res = await api.brain.chatConfig(chatId, patch);
       setNote(res.applied
         ? `Applied to ${res.applied} mind${res.applied === 1 ? '' : 's'}`
         : 'Saved — minds born here will start with this');
       window.setTimeout(() => setNote(''), 2500);
-      await load();
     } catch (err: any) {
       setError(err?.message ?? 'Could not save memory settings.');
       await load();
     }
-  }
+  });
 
   async function consolidateAll(force = false) {
     if (!chatId) return;
@@ -151,8 +158,8 @@ export function ChatMindPage() {
   return (
     <div className="mind-page mind-cast-page">
       <header className="mind-head">
-        <button className="icon-btn" onClick={() => nav(-1)} title="Back">‹</button>
-        <Brain size={26} strokeWidth={1.6} />
+        <button className="icon-btn mind-back" onClick={() => nav(-1)} title="Back"><ChevronLeft size={20} /></button>
+        <span className="mind-head-icon"><Brain size={22} strokeWidth={1.6} /></span>
         <div className="mind-head-meta">
           <h1 className="mind-title">Memory of this scene</h1>
           <p className="t-caption mind-index-sub">
@@ -160,7 +167,7 @@ export function ChatMindPage() {
               <MessageSquare size={12} /> {data?.chatTitle ?? 'this conversation'}
             </button>
             <span>
-              {withBrains} of {data?.members.length ?? 0} remembering · {totalMemories} memories in total
+              {withBrains} of {data?.members.length ?? 0} remembering · {totalMemories} memories
             </span>
           </p>
         </div>
@@ -180,6 +187,7 @@ export function ChatMindPage() {
         </div>
       </header>
 
+      <div className="mind-scroll">
       {job && (
         <div className="mind-cast-progress">
           <BrainJobProgress job={job} onCancel={() => void cancelRun()} onDismiss={() => setJob(null)} />
@@ -215,123 +223,57 @@ export function ChatMindPage() {
       </section>
 
       {cfg && (
-        <section className="mind-cast-settings">
-          <div className="mind-block">
-            <p className="field-label"><Activity size={13} /> How often memory forms</p>
-            <p className="t-caption">
-              Every character in this scene consolidates on this cadence, on its own, in the
-              background — each pass is one call to your utility model per character.
+        <section className="set-card" aria-label="Memory settings">
+          <header className="set-card-head">
+            <h2>Memory settings</h2>
+            <p>
+              For everyone in this conversation, and anyone who joins later. You can still tune one
+              mind on its own page.
             </p>
-            <div className="mind-chips">
-              {CADENCE.map((n) => (
-                <button
-                  key={n}
-                  className={`chip${cfg.updateEveryMessages === n ? ' active' : ''}`}
-                  title={n === 1
-                    ? 'One model call per message per character — most responsive, most expensive'
-                    : `A pass every ${n} messages`}
-                  onClick={() => void patchAll({ updateEveryMessages: n })}
-                >
-                  {n === 1 ? 'Every msg' : `Every ${n}`}
-                </button>
-              ))}
-            </div>
-            <label className="mind-slider">
-              <span>
-                Consolidate every <b>{cfg.updateEveryMessages}</b>{' '}
-                {cfg.updateEveryMessages === 1 ? 'message' : 'messages'}
-                {data && data.shared.updateEveryMessages === undefined && <em> mixed across the cast</em>}
-              </span>
-              <input
-                type="range"
-                min={1}
-                max={40}
-                value={cfg.updateEveryMessages}
-                onChange={(e) => void patchAll({ updateEveryMessages: Number(e.target.value) })}
-              />
-            </label>
-            <label className="mind-switch">
-              <input
-                type="checkbox"
-                checked={cfg.autoUpdate}
-                onChange={(e) => void patchAll({ autoUpdate: e.target.checked })}
-              />
-              <span>
-                <b>Update in the background</b>
-                <em>
-                  On = every character keeps their memory current by themselves as you play. Off =
-                  memory only forms when you press Consolidate here.
-                </em>
-              </span>
-            </label>
-          </div>
-
-          <div className="mind-block">
-            <p className="field-label"><Gauge size={13} /> Share of the model’s context</p>
-            <label className="mind-slider">
-              <span>
-                Memory may use <b>{Math.round(cfg.shareOfContext * 100)}%</b>
-                <em>hard maximum {Math.round(MAX_SHARE * 100)}%</em>
-              </span>
-              <input
-                type="range"
-                min={0}
-                max={Math.round(MAX_SHARE * 100)}
-                value={Math.round(cfg.shareOfContext * 100)}
-                onChange={(e) => void patchAll({ shareOfContext: Number(e.target.value) / 100 })}
-              />
-            </label>
-            <p className="t-caption">
-              Applies to whichever character is speaking — only their memory is loaded for their
-              reply, so the budget is per turn, not per cast.
-            </p>
-          </div>
-
-          <div className="mind-block">
-            <p className="field-label"><Brain size={13} /> What may be remembered</p>
-            <label className="mind-switch">
-              <input
-                type="checkbox"
-                checked={cfg.enabled}
-                onChange={(e) => void patchAll({ enabled: e.target.checked })}
-              />
-              <span>
-                <b>Characters in this scene remember</b>
-                <em>Off = this conversation stops forming memory. Nothing already learned is lost.</em>
-              </span>
-            </label>
-            <label className="mind-switch">
-              <input
-                type="checkbox"
-                checked={cfg.traumaEnabled}
-                onChange={(e) => void patchAll({ traumaEnabled: e.target.checked })}
-              />
-              <span>
-                <b>Allow trauma encoding</b>
-                <em>
-                  Extreme, uncontrollable events lay down a separate sensory trace that resists
-                  forgetting, alongside a weaker account of what happened.
-                </em>
-              </span>
-            </label>
-            <label className="mind-switch">
-              <input
-                type="checkbox"
-                checked={cfg.intrusionsEnabled}
-                onChange={(e) => void patchAll({ intrusionsEnabled: e.target.checked })}
-              />
-              <span>
-                <b>Allow intrusions</b>
-                <em>Those traces can surface unbidden when the scene matches them.</em>
-              </span>
-            </label>
-            <p className="t-caption">
-              These are this conversation’s settings: they apply to every mind here now, and to any
-              character who joins later. A single mind can still be tuned on its own page.
-            </p>
-          </div>
+          </header>
+          <SettingRow
+            label="How often memory forms"
+            hint="How many new messages each character waits for before working out what they will keep. Each pass is one call to your utility model, per character."
+          >
+            <PaceControl
+              value={cfg.updateEveryMessages}
+              note={data && data.shared.updateEveryMessages === undefined ? 'mixed across the cast' : undefined}
+              onChange={(n) => patchAll({ updateEveryMessages: n })}
+            />
+          </SettingRow>
+          <SettingRow
+            label="Share of the model’s context"
+            hint="How much of the prompt memory may fill. Only the character who is speaking has their memory loaded, so this is per reply, not per cast."
+          >
+            <ShareControl value={cfg.shareOfContext} max={MAX_SHARE} onChange={(n) => patchAll({ shareOfContext: n })} />
+          </SettingRow>
+          <ToggleRow
+            label="Update in the background"
+            hint="Characters keep their memory current as you play. Off: memory only forms when you press Consolidate."
+            checked={cfg.autoUpdate}
+            onChange={(on) => patchAll({ autoUpdate: on })}
+          />
+          <ToggleRow
+            label="Characters in this scene remember"
+            hint="Off: this conversation stops forming memory. Nothing already learned is lost."
+            checked={cfg.enabled}
+            onChange={(on) => patchAll({ enabled: on })}
+          />
+          <ToggleRow
+            label="Allow trauma encoding"
+            hint="Extreme, uncontrollable events leave a separate sensory trace that resists forgetting, alongside a weaker account of what happened."
+            checked={cfg.traumaEnabled}
+            onChange={(on) => patchAll({ traumaEnabled: on })}
+          />
+          <ToggleRow
+            label="Allow intrusions"
+            hint="Those traces can surface unbidden when the scene matches them."
+            checked={cfg.intrusionsEnabled}
+            onChange={(on) => patchAll({ intrusionsEnabled: on })}
+          />
         </section>
       )}
+      </div>
     </div>
   );
 }
@@ -350,47 +292,46 @@ function CastMindCard({ member, onOpen }: { member: ChatMindMember; onOpen: () =
         ? `Open ${member.name}'s mind — memories, psyche, story, log`
         : `${member.name} has not started remembering here yet — open to build their baseline`}
     >
-      <Avatar
-        src={member.avatar}
-        name={member.name}
-        characterId={member.characterId}
-        size={44}
-        shape="square"
-        interactive={false}
-      />
-      <div className="mind-cast-card-meta">
-        <span className="mind-cast-card-name">
-          {member.name}
-          {member.muted && <VolumeX size={12} aria-label="muted" />}
-        </span>
-
-        {s ? (
-          <>
-            <span className="t-caption">
-              {s.counts.total} memories · {s.counts.active} active · {s.counts.people} people known
-            </span>
-            <span className="mind-cast-card-mood">
-              {s.mood.label}
-              {' · '}
-              {member.pending === 0
-                ? 'up to date'
-                : due
-                  ? `${member.pending} unread — a pass is due`
-                  : `${member.pending}/${member.cadence} until the next pass`}
-            </span>
-          </>
-        ) : (
-          <span className="t-caption">
-            {member.missingCard
-              ? 'character card is missing from the library'
-              : member.muted
-                ? 'muted — no memory forms while muted'
-                : 'no memory here yet — it starts on its own as you play'}
+      <span className="mind-cast-card-top">
+        <Avatar
+          src={member.avatar}
+          name={member.name}
+          characterId={member.characterId}
+          size={44}
+          shape="square"
+          interactive={false}
+        />
+        <span className="mind-cast-card-meta">
+          <span className="mind-cast-card-name">
+            <b>{member.name}</b>
+            {member.muted && <VolumeX size={13} aria-label="muted" />}
           </span>
-        )}
-
-        {s && !s.enabled && <span className="mind-cast-card-off">memory paused for this character</span>}
-      </div>
+          <span className="mind-cast-card-mood">
+            {s
+              ? s.enabled ? `Feeling ${s.mood.label}` : 'Memory paused'
+              : member.missingCard
+                ? 'Card missing from the library'
+                : member.muted ? 'Muted, so no memory forms' : 'No memory here yet'}
+          </span>
+        </span>
+      </span>
+      {s && (
+        <>
+          <span className="mind-cast-card-stats">
+            <span><b>{s.counts.total}</b> {s.counts.total === 1 ? 'memory' : 'memories'}</span>
+            <span><b>{s.counts.active}</b> active</span>
+            <span><b>{s.counts.people}</b> {s.counts.people === 1 ? 'person' : 'people'}</span>
+          </span>
+          <span className={`mind-cast-card-pass${due ? ' is-due' : ''}`}>
+            <span className="mind-cast-card-bar"><i style={{ width: `${Math.min(100, (member.pending / Math.max(1, member.cadence)) * 100)}%` }} /></span>
+            <span>
+              {member.pending === 0
+                ? 'Up to date'
+                : due ? `${member.pending} unread, pass due` : `${member.pending} of ${member.cadence} until next pass`}
+            </span>
+          </span>
+        </>
+      )}
     </button>
   );
 }

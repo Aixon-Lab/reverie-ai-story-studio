@@ -125,6 +125,8 @@ export interface ChatMessage {
     directorNote?: string;
     /** Posted from an accepted Impersonate draft rather than a live turn. */
     impersonated?: boolean;
+    /** Written by the living world: which cue it delivered, and who walked on. */
+    world?: import('./world/types').WorldMark;
   };
 }
 
@@ -210,6 +212,8 @@ export interface ChatMeta {
   characterId?: string; // solo chat
   groupId?: string; // group chat
   personaId?: string;
+  /** The user removed this story's living world, so it is not started again by itself. */
+  worldRemoved?: boolean;
   createdAt: number;
   updatedAt: number;
   scenarioOverride?: string;
@@ -418,6 +422,8 @@ export interface MessageStyleRule {
   fontWeight: number;
   fontStyle: 'normal' | 'italic';
   color: string;
+  /** Which generation of default looks this rule has seen; lets a new default land once. */
+  look?: number;
   /**
    * If true, bare text with no wrappers uses this role’s style.
    * At most one rule should set this.
@@ -633,9 +639,13 @@ export type DrawerId =
 export interface AppearanceSettings {
   /**
    * Chat transcript / messages area background.
-   * CSS color (prefer #rrggbb). Empty / missing = app default canvas black.
+   * CSS color (prefer #rrggbb). Empty / missing = the default grey (--chat-bg in theme.css).
    */
   chatBackground?: string;
+  /** Typeface of story text only. Missing = Geist. */
+  storyFont?: 'geist' | 'atkinson' | 'literata';
+  /** Story text size in px. Missing = 16. */
+  storySize?: number;
 }
 
 /**
@@ -686,8 +696,9 @@ export interface PhoneSettings {
    *   owner confirms their organization has it.
    * openrouter: an image model OpenRouter lists as ZDR, enforced per request.
    * main: whatever the Image connection is set to.
+   * words: no image is ever made. Photos are written out in full instead.
    */
-  camera: 'openai' | 'openrouter' | 'main';
+  camera: 'openai' | 'openrouter' | 'main' | 'words';
   openaiModel: string;
   openaiZdrConfirmed: boolean;
   openrouterModel: string;
@@ -720,6 +731,8 @@ export interface AppSettings {
   imageConnection: ImageConnection;
   /** The in-story phone (shared/phone.ts). */
   phone?: PhoneSettings;
+  /** Give new conversations a living world. Unset means yes. */
+  worldAutoStart?: boolean;
   activePresetId: string;
   activePersonaId: string;
   activeInstructId: string;

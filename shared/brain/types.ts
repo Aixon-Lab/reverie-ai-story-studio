@@ -428,6 +428,8 @@ export interface BrainConfig {
 // ---------- the brain ----------
 
 export interface BrainStats {
+  /** Delivered phone events already considered by this character's own memory. */
+  phoneEventIds?: string[];
   totalEncoded: number;
   totalPruned: number;
   totalRecalls: number;

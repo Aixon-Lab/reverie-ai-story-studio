@@ -24,7 +24,7 @@ export const DEFAULT_MESSAGE_STYLE_RULES: MessageStyleRule[] = [
     hideWrappers: true,
     fontWeight: 500,
     fontStyle: 'normal',
-    color: '#ffffff',
+    color: '#dfe0dd',
     defaultForBare: false,
     injectInPrompt: true,
   },
@@ -38,8 +38,8 @@ export const DEFAULT_MESSAGE_STYLE_RULES: MessageStyleRule[] = [
     enabled: true,
     hideWrappers: true,
     fontWeight: 400,
-    fontStyle: 'italic',
-    color: '#a3a3a3',
+    fontStyle: 'normal',
+    color: '#c3d4ab',
     defaultForBare: true,
     injectInPrompt: true,
   },
@@ -54,17 +54,41 @@ export const DEFAULT_MESSAGE_STYLE_RULES: MessageStyleRule[] = [
     hideWrappers: true,
     fontWeight: 400,
     fontStyle: 'italic',
-    color: '#8a8a8a',
+    color: '#b3c29e',
     defaultForBare: false,
     // Thoughts are covered by *action* in the LLM rule by default; keep _ for display only
     injectInPrompt: false,
   },
 ];
 
+/**
+ * Bumped when a default look changes.
+ * Look 2: actions are most of a story, so they are upright body text; slant is left for a thought.
+ * Look 3: pure white glows on a dark page, so dialogue is a soft white. Actions take a muted tint
+ * of the brand lime, as bright as the grey they replace, so hue and weight tell the two apart.
+ */
+const LOOK = 3;
+const OLD_DEFAULT_COLORS: Record<string, string[]> = {
+  'style-dialogue': ['#ffffff'],
+  'style-action': ['#a3a3a3', '#cccccc'],
+  'style-thought': ['#8a8a8a', '#b8b8b8'],
+};
+
+/** Moves an untouched old default to the new one, once. Anything the user chose stays. */
+function withCurrentLook(rule: MessageStyleRule, def: MessageStyleRule): MessageStyleRule {
+  const look = rule.look ?? 1;
+  if (look >= LOOK) return rule;
+  const untouched = OLD_DEFAULT_COLORS[def.id]?.includes(rule.color?.toLowerCase())
+    && rule.fontWeight === def.fontWeight;
+  if (!untouched) return { ...rule, look: LOOK };
+  // From look 2 on, a slanted action is the user's own choice.
+  return { ...rule, color: def.color, fontStyle: look < 2 ? def.fontStyle : rule.fontStyle, look: LOOK };
+}
+
 const CORE_IDS = new Set(DEFAULT_MESSAGE_STYLE_RULES.map((r) => r.id));
 
 export function defaultMessageStyle(): MessageStyleSettings {
-  return { rules: DEFAULT_MESSAGE_STYLE_RULES.map((r) => ({ ...r })) };
+  return { rules: DEFAULT_MESSAGE_STYLE_RULES.map((r) => ({ ...r, look: LOOK })) };
 }
 
 /** Escape a string for use inside a RegExp source. */
@@ -114,8 +138,9 @@ export function ensureForcedMessageStyle(
   const out: MessageStyleRule[] = [];
 
   for (const def of DEFAULT_MESSAGE_STYLE_RULES) {
-    const existing = byId.get(def.id);
-    if (existing) {
+    const saved = byId.get(def.id);
+    if (saved) {
+      const existing = withCurrentLook(saved, def);
       const open = !isBlank(existing.open) ? existing.open : def.open;
       const close = !isBlank(existing.close) ? existing.close : def.close;
       // Heal empty pattern from wrappers; keep custom pattern when present
@@ -154,7 +179,7 @@ export function ensureForcedMessageStyle(
       const hasRole = incoming.some(
         (r) => r.role === def.role && !CORE_IDS.has(r.id),
       );
-      if (!hasRole) out.push({ ...def });
+      if (!hasRole) out.push({ ...def, look: LOOK });
     }
   }
 
@@ -200,6 +225,8 @@ export interface StyleSegment {
   text: string;
   role: MessageStyleRole;
   ruleId?: string;
+  /** A word stressed inside the segment, e.g. "Get *in*." Its markers are already gone. */
+  stress?: boolean;
   /** full match including wrappers when hideWrappers is false */
   raw: string;
 }
@@ -210,6 +237,22 @@ function compileRule(rule: MessageStyleRule): RegExp | null {
   } catch {
     return null;
   }
+}
+
+/** `*word*`, `**word**` or `_word_` inside a line. The marker must hug the word, so `5 * 3 * 2` and `a_b_c` stay as typed. */
+const STRESS = /(\*{1,3})(?=\S)([^*\n]*[^*\s])\1|(?<![\w_])_(?=[^\s_])([^_\n]*[^_\s])_(?![\w_])/g;
+
+function splitStress(seg: StyleSegment): StyleSegment[] {
+  const out: StyleSegment[] = [];
+  let i = 0;
+  for (const m of seg.text.matchAll(STRESS)) {
+    if (m.index > i) out.push({ ...seg, text: seg.text.slice(i, m.index), raw: seg.text.slice(i, m.index) });
+    out.push({ ...seg, text: m[2] ?? m[3], raw: m[0], stress: true });
+    i = m.index + m[0].length;
+  }
+  if (!out.length) return [seg];
+  if (i < seg.text.length) out.push({ ...seg, text: seg.text.slice(i), raw: seg.text.slice(i) });
+  return out;
 }
 
 /**
@@ -269,12 +312,12 @@ export function parseMessageStyles(text: string, settings: MessageStyleSettings 
       });
     }
     // UI never shows markers (", *, _, etc.) — wrappers stay in storage for the model only
-    out.push({
+    out.push(...splitStress({
       text: h.inner,
       role: h.rule.role,
       ruleId: h.rule.id,
       raw: h.raw,
-    });
+    }));
     i = h.end;
   }
   if (i < text.length) {
@@ -297,10 +340,8 @@ export function styleRuleCss(rule: MessageStyleRule | undefined, role: MessageSt
       color: rule.color,
     };
   }
-  if (role === 'dialogue') return { fontWeight: 500, color: '#ffffff' };
-  if (role === 'action') return { fontStyle: 'italic', color: '#a3a3a3' };
-  if (role === 'thought') return { fontStyle: 'italic', color: '#8a8a8a' };
-  return {};
+  const def = DEFAULT_MESSAGE_STYLE_RULES.find((r) => r.role === role);
+  return def ? styleRuleCss(def, role) : {};
 }
 
 function sampleFor(rule: MessageStyleRule): string {

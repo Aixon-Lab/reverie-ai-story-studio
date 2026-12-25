@@ -77,6 +77,8 @@ export interface ComposeOptions {
   countTokens?: (text: string) => number;
   /** Include the section headers explaining what the block is. Default true. */
   withHeader?: boolean;
+  /** Leave out the stock scene objective, when the living world supplies a real one. */
+  omitIntention?: boolean;
   /**
    * How many memories are rendered *fully* before the rest become a reach line.
    * See `FULL_PER_SECTION`. Exposed mainly so the inspector can show the
@@ -215,7 +217,7 @@ export function composeBrainContext(
    * answers and one who is trying to get somewhere. One sentence, and omitted
    * entirely when there is genuinely nothing they are after.
    */
-  const intentionLine = describeIntention(brain.intention, name);
+  const intentionLine = opts.omitIntention ? '' : describeIntention(brain.intention, name);
   if (intentionLine && push(intentionLine)) {
     sections.push({ name: 'intention', tokens: count(intentionLine), count: 1 });
   }

@@ -24,6 +24,7 @@ import { configureEmbeddings, embeddingProgress } from '../retrieval/configurati
 import { embeddingCatalog, requireEmbeddingModel } from '../providers/embeddingModels';
 import { DECISION_MODELS, decisionModelOf } from '../providers/decisions';
 import { DEFAULT_PHONE_SETTINGS } from '../../shared/phone';
+import { deleteLife } from '../mind/store';
 
 export const library = Router();
 
@@ -221,6 +222,7 @@ library.delete('/characters/:id', async (req, res) => {
   const id = sanitizeId(req.params.id);
   await fs.rm(path.join(dirs.characters, `${id}.json`), { force: true });
   await fs.rm(path.join(dirs.avatars, `${id}.png`), { force: true });
+  await deleteLife(id);
   // Every photo in the gallery, too — otherwise deleting a character leaves up to
   // ten orphaned files behind and the disk grows forever.
   try {
@@ -642,7 +644,7 @@ library.put('/settings', async (req, res, next) => {
     if (body.phone !== undefined) {
       const p = body.phone as unknown as Record<string, unknown>;
       const ok = !!p && typeof p === 'object'
-        && ['openai', 'openrouter', 'main'].includes(String(p.camera))
+        && ['openai', 'openrouter', 'main', 'words'].includes(String(p.camera))
         && typeof p.openaiModel === 'string' && /^gpt-image[a-z0-9.-]*$/i.test(p.openaiModel)
         && typeof p.openrouterModel === 'string' && p.openrouterModel.length < 200
         && typeof p.openaiZdrConfirmed === 'boolean'

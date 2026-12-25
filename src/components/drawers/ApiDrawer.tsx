@@ -2,6 +2,7 @@
 import { useEffect, useState } from 'react';
 import type { PinnedModel, TextConnection } from '@shared/types';
 import { MAX_PINNED_MODELS } from '@shared/types';
+import { Range } from '../Range';
 import { api } from '../../api';
 import { ModelPicker } from '../ModelPicker';
 import { shortModelName } from '../PinnedModelSwitch';
@@ -296,7 +297,14 @@ export function ApiDrawer({ onClose }: { onClose: () => void }) {
   );
 }
 
-/** One opt-in for structured decisions (Clef); the selected text model still writes replies. */
+const DECISION_CHOICES = [
+  ['cloudflare/clef', 'Clef', 'The careful default'],
+  ['cloudflare/clef-flash', 'Clef Flash', 'Faster and about a sixth of the price'],
+  ['perplexity/pplx-decider-v1.2', 'Perplexity Decider', 'About a tenth of the price; weaker when there are many options'],
+  ['typesafe/jev-1.16', 'Jev 1.16', 'About a tenth of the price; weaker when there are many options'],
+] as const;
+
+/** One opt-in for structured decisions; the selected text model still writes replies. */
 export function DecisionSettings() {
   const { settings, secretKeys, saveSettings } = useApp();
   const [saving, setSaving] = useState(false);
@@ -340,8 +348,7 @@ export function DecisionSettings() {
     }
   }
 
-  const model = settings?.decisionModel === 'cloudflare/clef-flash' ? 'cloudflare/clef-flash' : 'cloudflare/clef';
-  const label = model === 'cloudflare/clef-flash' ? 'Clef Flash' : 'Clef';
+  const [model, label] = DECISION_CHOICES.find(([id]) => id === settings?.decisionModel) ?? DECISION_CHOICES[0];
 
   return (
     <div className="bg-model">
@@ -355,20 +362,17 @@ export function DecisionSettings() {
           onChange={(e) => void update({ decisionsEnabled: e.target.checked })}
         />
         <span>
-          <b>Clef decision assistant</b>
+          <b>Decision assistant</b>
           <em id="decision-description">
-            Cloudflare's open decision model makes the small calls a living scene needs: who speaks, how a
-            character leans, whether someone checks their phone, texts first, or ignores a post. It never writes
-            prose — your selected LLM still writes replies and memories.
+            A small, cheap model that reads each message for the characters: was that a threat, a kindness, an insult? Their
+            own minds decide what to do about it. It also settles who speaks and who checks their phone. It never writes
+            prose; your selected LLM still writes replies and memories.
           </em>
         </span>
       </label>
       {enabled && (
         <div className="mind-chips" role="radiogroup" aria-label="Decision model" style={{ marginTop: 8 }}>
-          {([
-            ['cloudflare/clef', 'Clef', '27B — the careful default'],
-            ['cloudflare/clef-flash', 'Clef Flash', '9B — faster and cheaper'],
-          ] as const).map(([id, name, hint]) => (
+          {DECISION_CHOICES.map(([id, name, hint]) => (
             <button
               key={id}
               type="button"
@@ -387,7 +391,7 @@ export function DecisionSettings() {
       <p id="decision-connection" className="t-caption" style={{ marginTop: 8 }}>
         {hasKey
           ? 'Uses your saved OpenRouter API key, regardless of your reply model.'
-          : 'Select OpenRouter above and save its API key to enable Clef. You can then choose any reply model.'}
+          : 'Select OpenRouter above and save its API key to turn this on. You can then choose any reply model.'}
         {' '}Zero data retention is required: requests are pinned to the routes OpenRouter lists as ZDR, and nothing is
         sent when none is verified. Unavailable or uncertain decisions fall back automatically.
       </p>
@@ -489,8 +493,7 @@ function LocalVisionSection() {
       <label className="field-label" style={{ marginTop: 12 }}>
         Image detail — {lv.maxEdge}px
       </label>
-      <input
-        type="range"
+      <Range
         min={320}
         max={768}
         step={64}

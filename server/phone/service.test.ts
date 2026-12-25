@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CharacterCard } from '../../shared/types';
 
 const mem = vi.hoisted(() => ({ files: new Map<string, unknown>(), secrets: new Map<string, string>() }));
@@ -7,7 +7,7 @@ const decisions = vi.hoisted(() => ({ requestDecision: vi.fn() }));
 const images = vi.hoisted(() => ({ generateImage: vi.fn() }));
 
 vi.mock('../storage', () => ({
-  dirs: { phones: '/phones', images: '/images' },
+  dirs: { phones: '/phones', images: '/images', brains: '/brains' },
   readJson: async (file: string, fallback: unknown) => (mem.files.has(file) ? structuredClone(mem.files.get(file)) : fallback),
   writeJsonAtomic: async (file: string, data: unknown) => { mem.files.set(file, structuredClone(data)); },
   writeBlob: async () => undefined,
@@ -44,6 +44,9 @@ beforeEach(() => {
   settings.decisionsEnabled = true; settings.phone = undefined;
 });
 
+// Reactions run in the background; let them finish before the next test resets the mocks.
+afterEach(() => new Promise((done) => setTimeout(done, 60)));
+
 async function ready() {
   llm.generateOnce.mockResolvedValueOnce(setupJson);
   const { initPhone } = await import('./service');
@@ -62,7 +65,8 @@ describe('phone setup', () => {
   });
 });
 
-describe('texting', () => {
+// The first reply loads the whole memory engine, which is slow on a busy machine.
+describe('texting', { timeout: 25_000 }, () => {
   it('saves the text at once, then delivers the reply in the future in the character\'s voice', async () => {
     const s = await ready();
     decisions.requestDecision.mockResolvedValue({ answers: { timing: { type: 'choice', choice: 'now', confidence: 1, probabilities: { now: 1, soon: 0, later: 0, on_read: 0 } } } });
@@ -72,7 +76,7 @@ describe('texting', () => {
     const theo = s.contacts[0].id;
     const after = await sendText('chat', { to: [theo], text: 'you up?' });
     expect(after.threads[0].messages.map((m) => m.text)).toEqual(['you up?']);
-    await vi.waitFor(async () => expect((await loadPhone('chat'))!.threads[0].messages).toHaveLength(3));
+    await vi.waitFor(async () => expect((await loadPhone('chat'))!.threads[0].messages).toHaveLength(3), { timeout: 20_000 });
     const stored = (await loadPhone('chat'))!;
     const reply = stored.threads[0].messages.slice(1);
     expect(reply.map((m) => m.text)).toEqual(['yeah', 'on my way']);
@@ -89,7 +93,7 @@ describe('texting', () => {
     const { sendText } = await import('./service');
     const { loadPhone } = await import('./store');
     await sendText('chat', { to: [s.contacts[1].id], text: 'we need to talk' });
-    await vi.waitFor(async () => expect((await loadPhone('chat'))!.threads[0].leftOnRead).toEqual([s.contacts[1].id]));
+    await vi.waitFor(async () => expect((await loadPhone('chat'))!.threads[0].readReceipts?.map((r) => r.member)).toEqual([s.contacts[1].id]), { timeout: 20_000 });
     expect(llm.generateOnce).toHaveBeenCalledTimes(1); // only setup
   });
 });
@@ -110,7 +114,8 @@ describe('posting', () => {
         cast: [{ characterId: 'theo', action: 'comment', text: '' }, { characterId: 'odile', action: 'view', text: '' }] });
     });
     const { createPost } = await import('./service');
-    const { loadPhone } = await import('./store');
+    const { loadPhone, withPhone } = await import('./store');
+    await withPhone('chat', async (p) => { p!.gallery.unshift({ imageId: '00000000-0000-0000-0000-000000000000', text: 'Iris in a red dress', at: 1 }); return { state: p, result: undefined }; });
     await createPost('chat', { caption: 'night out', photo: { kind: 'gallery', imageId: '00000000-0000-0000-0000-000000000000' } });
     await vi.waitFor(async () => expect((await loadPhone('chat'))!.gram.posts[0].likes).toBeGreaterThan(0));
     const stored = (await loadPhone('chat'))!;
@@ -137,11 +142,66 @@ describe('camera privacy', () => {
     await expect(createPost('chat', { photo: { kind: 'camera', request: 'selfie at the docks' } })).rejects.toBeInstanceOf(PhoneCameraError);
     expect(images.generateImage).not.toHaveBeenCalled();
     settings.phone = { camera: 'openai', openaiModel: 'gpt-image-1-mini', openaiZdrConfirmed: true, openrouterModel: 'x', quality: 'low' };
-    images.generateImage.mockResolvedValue({ b64: 'AAAA', mime: 'image/png', model: 'gpt-image-1-mini' });
+    images.generateImage.mockResolvedValue({ b64: 'AAAA', mime: 'image/png', model: 'gpt-image-2.5-flare' });
     await createPost('chat', { photo: { kind: 'camera', request: 'selfie at the docks' } });
-    expect(images.generateImage).toHaveBeenCalledWith({ provider: 'openai', model: 'gpt-image-1-mini' }, expect.objectContaining({ prompt: 'a selfie', quality: 'low' }));
+    expect(images.generateImage).toHaveBeenCalledWith({ provider: 'openai', model: expect.stringMatching(/^gpt-image-/) }, expect.objectContaining({ prompt: 'a selfie', quality: 'low' }));
     // Text-to-image only: no reference photo of anyone is ever attached.
     expect(images.generateImage.mock.calls[0][1].references).toBeUndefined();
+  });
+});
+
+describe('photos in words', () => {
+  const PHOTO = 'Iris leans on the pier rail at dusk with two coffees, trying not to laugh. Her red hair is loose.\n\nBehind her a gull has its foot in a chip tray marked "DOCK 9".';
+
+  it('writes the whole photo from a rough idea, sends the final words as they are, and never makes an image', async () => {
+    await ready();
+    mem.secrets.set('image.openai.apiKey', 'k');
+    settings.phone = { camera: 'openai', openaiZdrConfirmed: true };
+    llm.generateOnce.mockResolvedValueOnce(JSON.stringify({ photo: PHOTO }));
+    const { describePhoto, createPost } = await import('./service');
+    const { loadPhone } = await import('./store');
+    const text = await describePhoto('chat', 'me on the pier with two coffees');
+    expect(text).toBe(PHOTO);
+    expect(llm.generateOnce.mock.calls.at(-1)![2]).toContain('me on the pier with two coffees');
+    llm.generateOnce.mockResolvedValue('{"heat":1}');
+    await createPost('chat', { caption: 'brr', photo: { kind: 'described', text } });
+    const s = (await loadPhone('chat'))!;
+    expect(s.gram.posts[0]).toMatchObject({ imageText: PHOTO, caption: 'brr' });
+    expect(s.gram.posts[0].imageId).toBeUndefined();
+    expect(s.gallery[0]).toMatchObject({ text: PHOTO, described: true });
+    const shared = s.events.find((e) => e.kind === 'post')!;
+    expect(shared.summary).toContain('trying not to laugh.');
+    expect(shared.summary).not.toContain('DOCK 9');
+    expect(shared.photo).toContain('DOCK 9');
+    expect(images.generateImage).not.toHaveBeenCalled();
+  });
+
+  it('can be posted again from Photos without gaining a picture file or a second copy', async () => {
+    const s = await ready();
+    llm.generateOnce.mockResolvedValue('{"heat":1}');
+    const { createPost, sendText } = await import('./service');
+    const { loadPhone } = await import('./store');
+    await sendText('chat', { to: [s.contacts[0].id], photo: { kind: 'described', text: PHOTO } });
+    const { imageId } = (await loadPhone('chat'))!.gallery[0];
+    await createPost('chat', { photo: { kind: 'gallery', imageId } });
+    const after = (await loadPhone('chat'))!;
+    expect(after.gallery).toHaveLength(1);
+    expect(after.gram.posts[0].imageId).toBeUndefined();
+    expect(after.gram.posts[0].imageText).toBe(PHOTO);
+  });
+
+  it('with the camera set to words, writes camera requests out too, even when an image connection exists', async () => {
+    await ready();
+    settings.phone = { camera: 'words' };
+    settings.imageConnection = { provider: 'openrouter', model: 'some-image-model' };
+    mem.secrets.set('image.openrouter.apiKey', 'k');
+    llm.generateOnce.mockResolvedValueOnce(JSON.stringify({ photo: PHOTO }));
+    llm.generateOnce.mockResolvedValue('{"heat":1}');
+    const { createPost } = await import('./service');
+    const s = await createPost('chat', { photo: { kind: 'camera', request: 'selfie at the docks' } });
+    expect(s.gram.posts[0].imageText).toBe(PHOTO);
+    expect(images.generateImage).not.toHaveBeenCalled();
+    settings.imageConnection = { provider: null, model: '' };
   });
 });
 

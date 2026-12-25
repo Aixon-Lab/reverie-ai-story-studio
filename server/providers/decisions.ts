@@ -19,10 +19,9 @@
  *    exactly the provider tags that inventory names. A route that is not on that
  *    list never sees a byte, even if OpenRouter's own filter changed.
  *
- * At research time (2026-10-08) only PrimeIntellect served Clef under ZDR, with
- * a 16k context; Cloudflare's own endpoint was not in the inventory. The
- * request budget is therefore derived from the smallest eligible context
- * rather than from the model's headline 64k.
+ * Routes and their contexts change (Clef had one ZDR route in October 2026 and
+ * three in December), so the request budget is derived from the smallest
+ * eligible context today rather than from the model's headline number.
  */
 import type { AppSettings } from '../../shared/types';
 import { getSecret } from '../storage';
@@ -47,6 +46,17 @@ export const DECISION_MODELS: Record<string, DecisionModelInfo> = {
     id: 'cloudflare/clef-flash', label: 'Clef Flash', timeoutMs: 3000,
     blurb: '9B, faster and cheaper; slightly weaker on look-alike names.',
   },
+  // Same endpoint and question format. Added from the public ZDR inventory (2026-12-23) and one
+  // independent benchmark: level with Clef on yes/no questions at about a tenth of its price,
+  // weaker when there are dozens of options to pick from. `gates.ts` was tuned on Clef.
+  'perplexity/pplx-decider-v1.2': {
+    id: 'perplexity/pplx-decider-v1.2', label: 'Perplexity Decider', timeoutMs: 4000,
+    blurb: 'About a tenth of the price of Clef. Good at yes/no, weaker with many options.',
+  },
+  'typesafe/jev-1.16': {
+    id: 'typesafe/jev-1.16', label: 'Jev 1.16', timeoutMs: 4000,
+    blurb: 'About a tenth of the price of Clef. Good at yes/no, weaker with many options.',
+  },
 };
 
 export const DECISION_MODEL = 'cloudflare/clef';
@@ -63,7 +73,7 @@ export function decisionModelOf(settings: Pick<AppSettings, 'decisionModel'> | u
 
 /** True for ids that only answer typed questions — never offer them as prose models. */
 export function isDecisionOnlyModel(id: string): boolean {
-  return /^cloudflare\/clef(?:-|$)/i.test(id) || /^typesafe\/jev(?:-|$)/i.test(id);
+  return /^cloudflare\/clef(?:-|$)/i.test(id) || /^perplexity\/pplx-decider(?:-|$)/i.test(id) || /^typesafe\/jev(?:-|$)/i.test(id);
 }
 
 export type DecisionQuestion =

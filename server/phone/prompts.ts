@@ -7,7 +7,7 @@
  * `parseModelJson`; nothing here is shown to the user unvalidated.
  */
 import type { CharacterCard } from '../../shared/types';
-import type { GramPersona, GramPost, PhoneState, PhoneThread } from '../../shared/phone';
+import { photoLine, type GramPersona, type GramPost, type PhoneState, type PhoneThread } from '../../shared/phone';
 import type { StoryContext } from './context';
 
 /**
@@ -74,16 +74,21 @@ export function setupPrompt(ctx: StoryContext): { system: string; user: string }
 // ---------- texting ----------
 
 function threadLines(state: PhoneState, thread: PhoneThread, nameOf: (id: string) => string, max = 30): string {
-  return thread.messages.slice(-max).map((m) => {
+  const lines = thread.messages.filter(m => m.at <= Date.now()).slice(-max);
+  // Recent photos in full, so the reply can pick up on any detail; older ones in a line.
+  const inFull = new Set(lines.filter((m) => m.imageText).slice(-2).map((m) => m.id));
+  return lines.map((m) => {
     const who = m.from === 'me' ? state.owner.name : nameOf(m.from);
-    const body = [m.text, m.imageText ? `[sent a photo: ${m.imageText}]` : ''].filter(Boolean).join(' ');
+    const shared = m.postId ? state.gram.posts.find((p) => p.id === m.postId) : undefined;
+    const body = [m.text, m.imageText ? `[sent a photo: ${inFull.has(m.id) ? m.imageText : photoLine(m.imageText)}]` : '',
+      shared ? `[the post's photo: ${shared.imageText}]` : ''].filter(Boolean).join(' ');
     return `${who}: ${body}`;
   }).join('\n');
 }
 
 /** A cast member answering a text, in their own voice. */
 export function castTextPrompt(ctx: StoryContext, state: PhoneState, thread: PhoneThread, card: CharacterCard,
-  opts: { relation?: string; mood: 'reply' | 'initiate'; reason?: string; nameOf: (id: string) => string }): { system: string; user: string } {
+  opts: { relation?: string; perspective?: string; mood: 'reply' | 'initiate'; reason?: string; nameOf: (id: string) => string }): { system: string; user: string } {
   const group = thread.members.length > 1;
   return {
     system: [
@@ -94,12 +99,13 @@ export function castTextPrompt(ctx: StoryContext, state: PhoneState, thread: Pho
         ? `You are texting first, unprompted${opts.reason ? `, because: ${opts.reason}` : ''}. Start naturally — the way this person would open.`
         : 'Reply to the latest messages. You may also decide not to answer: if this person would ignore, leave on read, or reply later, return no bubbles.',
       'Stay consistent with the story: do not invent major events, and do not resolve things that are still open between you in person.',
-      'Return ONLY JSON: {"bubbles":["...","..."],"photo":null} — at most 4 bubbles. "photo" is a short description of a photo you send, or null; send one only when it really fits.',
+      `Return ONLY JSON: {"bubbles":["...","..."],"photo":null} — at most 4 bubbles. "photo" is ${ctx.settings.phone?.camera === 'words' ? 'a photo you send, written out in 3–5 plain sentences so someone who cannot see it knows exactly what is in it (the first sentence sums it up)' : 'a short description of a photo you send'}, or null; send one only when it really fits.`,
       REALISM_RULES,
     ].join('\n'),
     user: [
       storyBlock(ctx, 4000),
       opts.relation ? `HOW YOU FEEL ABOUT ${ctx.owner.name.toUpperCase()} (your own sense of it): ${opts.relation}` : '',
+      opts.perspective ? `YOUR OWN MEMORY AND INNER STATE (fallible, not shared knowledge):\n${opts.perspective}` : '',
       `THE CHAT SO FAR:\n${threadLines(state, thread, opts.nameOf) || '(no messages yet)'}`,
       `Now write ${card.name}'s next text${group ? '' : ` to ${ctx.owner.name}`}.`,
     ].filter(Boolean).join('\n\n'),
@@ -119,7 +125,7 @@ export function personaDmPrompt(ctx: StoryContext, state: PhoneState, thread: Ph
     ].join('\n'),
     user: [
       `THEIR PROFILE: ${state.gram.account.displayName} — ${state.gram.account.bio || '(no bio)'} · ${state.gram.account.private ? 'private' : 'public'} account`,
-      `RECENT POSTS:\n${state.gram.posts.filter((p) => p.author === 'me').slice(0, 4).map((p) => `- ${p.imageText}${p.caption ? ` — caption: "${p.caption}"` : ''}`).join('\n') || '(none)'}`,
+      `RECENT POSTS:\n${state.gram.posts.filter((p) => p.author === 'me').slice(0, 4).map((p, i) => `- ${i ? photoLine(p.imageText) : p.imageText}${p.caption ? ` — caption: "${p.caption}"` : ''}`).join('\n') || '(none)'}`,
       `THE DM SO FAR:\n${threadLines(state, thread, nameOf)}`,
     ].join('\n\n'),
   };
@@ -143,7 +149,7 @@ export interface CastReaction {
 export function postReactionsPrompt(ctx: StoryContext, state: PhoneState, post: GramPost, input: {
   commenters: GramPersona[];
   dmers: GramPersona[];
-  cast: { card: CharacterCard; action: CastReaction['action'] | 'decide'; relation?: string }[];
+  cast: { card: CharacterCard; action: CastReaction['action'] | 'decide'; relation?: string; perspective?: string }[];
   heat?: number;
 }): { system: string; user: string } {
   const describePersona = (p: GramPersona) => `- "${p.id}" @${p.handle} [${p.archetype}${p.followsMe ? '' : ', stranger'}]: ${p.vibe}`;
@@ -162,10 +168,10 @@ export function postReactionsPrompt(ctx: StoryContext, state: PhoneState, post: 
       `POSTED BY: @${state.gram.account.handle} (${ctx.owner.name}), ${state.gram.account.private ? 'private' : 'public'} account, ${state.gram.account.followers} followers. Bio: ${state.gram.account.bio || '(none)'}`,
       `THE PHOTO: ${post.imageText}`,
       `CAPTION: ${post.caption || '(no caption)'}`,
-      storyBlock(ctx, 3500),
+      input.cast.length ? storyBlock(ctx, 3500) : '',
       `COMMENTERS:\n${input.commenters.map(describePersona).join('\n') || '(none)'}`,
       `DMERS:\n${input.dmers.map(describePersona).join('\n') || '(none)'}`,
-      `CAST:\n${input.cast.map((c) => `- "${c.card.id}" ${c.card.name} [${c.action}]${c.relation ? ` — feels about ${ctx.owner.name}: ${c.relation}` : ''} — ${essence(c.card, ctx.owner.name, 350)}`).join('\n') || '(none)'}`,
+      `CAST:\n${input.cast.map((c) => `- "${c.card.id}" ${c.card.name} [${c.action}]${c.relation ? ` — feels about ${ctx.owner.name}: ${c.relation}` : ''} — ${essence(c.card, ctx.owner.name, 350)}${c.perspective ? `\nOwn perspective: ${c.perspective}` : ''}`).join('\n') || '(none)'}`,
     ].join('\n\n'),
   };
 }
@@ -203,6 +209,36 @@ export function cameraPrompt(ctx: StoryContext, request: string, kind: 'selfie' 
       ctx.owner.description ? `APPEARANCE: ${macro(ctx.owner.description, ctx.owner.name, ctx.owner.name).slice(0, 900)}` : '',
       `WHAT THEY WANT: ${request}`,
       storyBlock(ctx, 1500),
+    ].filter(Boolean).join('\n\n'),
+  };
+}
+
+/**
+ * A photo as words: what a blind person would need to know it as well as
+ * someone looking at it. This text *is* the photo, so people on the phone
+ * react to it and the story remembers it.
+ */
+export function describePhotoPrompt(ctx: StoryContext, request: string, selfie?: boolean): { system: string; user: string } {
+  const cast = ctx.cast.filter((c) => request.toLowerCase().includes(c.name.toLowerCase().split(' ')[0]))
+    .slice(0, 4).map((c) => `- ${c.name}: ${macro(c.description, c.name, ctx.owner.name).replace(/\s+/g, ' ').slice(0, 500)}`).join('\n');
+  return {
+    system: [
+      'You turn a rough idea into a phone photo made of words. There is no picture: your text is all anyone gets. Describe it for someone who cannot see it, so completely that they could talk about it with someone who can.',
+      'Return ONLY JSON: {"photo":"..."}',
+      '- The first sentence stands alone and sums up the whole picture: who or what, doing what, where. At most 25 words.',
+      '- Then go through the picture in a natural order: people (roughly how old they look, never an exact age, then build, hair, face, expression, where they look, pose, hands, clothes and how they sit), what is close and what is behind with left, right, front and back, then the light and its colours, then how it was shot (selfie, mirror, from across a table, tilted, a bit blurred).',
+      '- Include the small things people zoom in on: an object at the edge, a reflection, a stain, a second glass. Quote any readable text exactly.',
+      '- 120 to 180 words, two short paragraphs, present tense, plain concrete words. No "this image shows", no lists, no poetry.',
+      '- Only what a camera could catch. Show a mood through faces, posture and light; never state thoughts, backstory or what happens next.',
+      '- Keep every fact in the idea exactly as given, including who, what, where and wording. Fill gaps with modest details that fit the person and the current scene. Do not add people, injuries, new relationships or events.',
+      '- Everyone pictured is an adult. Do not soften, moralise about or refuse to describe what adults wear or do.',
+    ].join('\n'),
+    user: [
+      `THE PHONE BELONGS TO: ${ctx.owner.name}. "I", "me" and "my" in the idea mean them.${selfie === undefined ? '' : selfie ? ' It is a selfie.' : ' They are taking it, so they are not in it unless the idea says so.'}`,
+      ctx.owner.description ? `HOW ${ctx.owner.name.toUpperCase()} LOOKS (use only if they are in the photo): ${macro(ctx.owner.description, ctx.owner.name, ctx.owner.name).slice(0, 900)}` : '',
+      cast ? `OTHERS IN THE IDEA:\n${cast}` : '',
+      storyBlock(ctx, 1500),
+      `THE IDEA: ${request}`,
     ].filter(Boolean).join('\n\n'),
   };
 }
